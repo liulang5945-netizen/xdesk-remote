@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.2.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run tests
+        run: npm test
+      - name: Build plugin archive
+        run: node scripts/pack.mjs
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          TAG_CLEAN="${TAG#refs/tags/}"
+          if gh release view "$TAG_CLEAN" >/dev/null 2>&1; then
+            gh release upload "$TAG_CLEAN" dist/xdesk-remote-*.zip --clobber
+          else
+            gh release create "$TAG_CLEAN" dist/xdesk-remote-*.zip \
+              --title "$TAG_CLEAN" \
+              --generate-notes
+          fi

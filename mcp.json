@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "xdesk": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server/mcp.mjs"],
+      "env": { "XDESK_CONFIG": "${PLUGIN_DATA}/config.json" }
+    }
+  }
+}

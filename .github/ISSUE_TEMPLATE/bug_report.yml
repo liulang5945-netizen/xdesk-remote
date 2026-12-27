@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a problem with remote sessions, input mapping, quality or the UI
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file an issue!
+        **Never paste your token, full signed stream URL, or personal account credentials.**
+  - type: dropdown
+    id: usage
+    attributes:
+      label: How do you run xdesk-remote?
+      options:
+        - Standalone panel (node server/standalone.mjs / npm start)
+        - WorkBuddy plugin (connector xdesk / xdesk_open_panel)
+        - Both
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Controller OS
+      options:
+        - Windows 10 / 11
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: xdesk-remote version
+      placeholder: e.g. 1.2.0
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened? What did you expect?
+      description: Error messages shown in the panel (copy the message text, not signed URLs).
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open panel ...
+        2. Select target PC ...
+        3. Click ...

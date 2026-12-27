@@ -1,0 +1,21 @@
+node_modules/
+dist/
+
+# Local secrets / runtime configuration — NEVER commit these
+config.json
+*.local.json
+.env
+.env.*
+!.env.example
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Python / editors
+__pycache__/
+*.py[cod]
+.idea/
+.vscode/

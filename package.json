@@ -1,0 +1,51 @@
+{
+  "name": "xdesk-remote",
+  "version": "1.2.0",
+  "description": "PC-to-PC WebRTC remote desktop for WorkBuddy: local MCP plugin, standalone control panel, zero-dependency xDesk input codec.",
+  "type": "module",
+  "license": "MIT",
+  "author": "xdesk-remote contributors",
+  "homepage": "https://github.com/liulang5945-netizen/xdesk-remote",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liulang5945-netizen/xdesk-remote.git"
+  },
+  "bugs": {
+    "url": "https://github.com/liulang5945-netizen/xdesk-remote/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server/standalone.mjs --open",
+    "setup": "node scripts/setup.mjs",
+    "test": "node --test",
+    "pack": "node scripts/pack.mjs",
+    "verify": "node scripts/pack.mjs && node scripts/verify-release.mjs",
+    "check:privacy": "node scripts/pack.mjs --check"
+  },
+  "keywords": [
+    "remote-desktop",
+    "remote-control",
+    "webrtc",
+    "xdesk",
+    "workbuddy",
+    "mcp",
+    "model-context-protocol",
+    "pc-to-pc",
+    "plugin"
+  ],
+  "files": [
+    "server/",
+    "web/",
+    "skills/",
+    "scripts/get_token.py",
+    "scripts/setup.mjs",
+    "mcp.json",
+    ".codebuddy-plugin/",
+    "ai.workbuddy/",
+    "README.md",
+    "README_EN.md",
+    "LICENSE"
+  ]
+}

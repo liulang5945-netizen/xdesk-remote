@@ -1,0 +1,44 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "xdesk-remote",
+  "version": "1.2.0",
+  "description": "在 WorkBuddy 里用一台电脑远程查看并操作另一台电脑（xDesk 协议：alloc→urlsign→WebRTC 拉流→DataChannel 输入）。控制端身份自动取本机登录设备，支持跨 PC 部署。",
+  "author": {
+    "name": "WorkBuddy User"
+  },
+  "keywords": [
+    "remote-control",
+    "xdesk",
+    "pc-to-pc"
+  ],
+  "extensions": {
+    "ai.workbuddy": {
+      "schemaVersion": "1.0.0",
+      "display": {
+        "displayName": {
+          "zh": "XDesk 电脑远控",
+          "en": "XDesk PC Remote"
+        },
+        "description": {
+          "zh": "把远程控制的控制端从手机扩展到电脑：设备发现、会话建立、键鼠/触摸输入协议编码（xDesk / windows_input）",
+          "en": "PC-side controller for WorkBuddy remote control: device discovery, session bootstrap and xDesk input protocol encoding"
+        }
+      },
+      "connectors": [
+        {
+          "id": "xdesk-remote.xdesk",
+          "name": "xdesk",
+          "displayName": {
+            "zh": "XDesk 控制端",
+            "en": "XDesk Controller"
+          },
+          "description": {
+            "zh": "本地控制端进程：云端会话接口 + xDesk 输入协议编解码",
+            "en": "Local controller: cloud session API client + xDesk input protocol codec"
+          },
+          "provider": "workbuddy-xdesk"
+        }
+      ]
+    }
+  }
+}
