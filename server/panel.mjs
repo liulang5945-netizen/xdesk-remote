@@ -10,6 +10,7 @@ import {
   ensureConfigured, loadEffectiveConfig, saveConfig, publicStatus,
   readLocalDeviceIdentity, extractTokenFromDesktop, resolveWriteConfigPath
 } from './autoconfig.mjs';
+import { normalizeSettings } from '../web/settings-store.mjs';
 
 export { readLocalDeviceIdentity } from './autoconfig.mjs';
 
@@ -67,10 +68,14 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(fs.readFileSync(path.join(HERE, '..', 'web', 'index.html')));
       }
-      if (req.method === 'GET' && (url.pathname === '/protocol.mjs' || url.pathname === '/input-tracker.mjs')) {
+      const moduleMap = {
+        '/protocol.mjs': path.join(HERE, 'protocol.mjs'),
+        '/input-tracker.mjs': path.join(HERE, '..', 'web', 'input-tracker.mjs'),
+        '/settings-store.mjs': path.join(HERE, '..', 'web', 'settings-store.mjs')
+      };
+      if (req.method === 'GET' && moduleMap[url.pathname]) {
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-        const fp = url.pathname === '/protocol.mjs' ? path.join(HERE, 'protocol.mjs') : path.join(HERE, '..', 'web', 'input-tracker.mjs');
-        return res.end(fs.readFileSync(fp));
+        return res.end(fs.readFileSync(moduleMap[url.pathname]));
       }
       if (req.method === 'GET' && url.pathname === '/api/status') {
         if (autoConfig) await ensureConfigured({ explicitPath: configPath, extractor });
@@ -91,6 +96,7 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
           gatewayIps: pub.gatewayIps,
           autoConfig: !!autoConfig,
           configPath: resolveWriteConfigPath(configPath),
+          settings: normalizeSettings(loadEffectiveConfig(configPath).uiSettings || {}),
           session: sess
         });
       }
@@ -152,9 +158,19 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
           if (d) patch.defaultPeerDeviceId = d;
           else patch.defaultPeerDeviceId = '';
         }
+        if (body.uiSettings !== undefined) {
+          if (!body.uiSettings || typeof body.uiSettings !== 'object' || Array.isArray(body.uiSettings)) {
+            return json(res, 200, { ok: false, error: 'uiSettings 必须是对象' });
+          }
+          const cur = normalizeSettings(loadEffectiveConfig(configPath).uiSettings || {});
+          patch.uiSettings = normalizeSettings({ ...cur, ...body.uiSettings }, cur);
+        }
         saveConfig(patch, configPath);
         const pub = publicStatus(configPath);
-        return json(res, 200, { ok: true, gatewayIps: pub.gatewayIps, apiBase: pub.apiBase, defaultPeerDeviceId: pub.defaultPeerDeviceId });
+        return json(res, 200, {
+          ok: true, gatewayIps: pub.gatewayIps, apiBase: pub.apiBase, defaultPeerDeviceId: pub.defaultPeerDeviceId,
+          settings: normalizeSettings(loadEffectiveConfig(configPath).uiSettings || {})
+        });
       }
       if (req.method === 'POST' && url.pathname === '/api/remote/prepare') {
         const body = await readBody(req);
@@ -278,6 +294,9 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
     listen(port = 0) {
       return new Promise((resolve) => srv.listen(port || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}/`, port: srv.address().port })));
     },
-    close() { try { srv.close(); } catch {} }
+    close() {
+      try { srv.closeAllConnections && srv.closeAllConnections(); } catch {}
+      try { srv.close(); } catch {}
+    }
   };
 }

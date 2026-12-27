@@ -20,6 +20,7 @@
     "start": "node server/standalone.mjs --open",
     "setup": "node scripts/setup.mjs",
     "test": "node --test",
+    "test:e2e": "node scripts/e2e-browser.mjs",
     "pack": "node scripts/pack.mjs",
     "verify": "node scripts/pack.mjs && node scripts/verify-release.mjs",
     "check:privacy": "node scripts/pack.mjs --check"

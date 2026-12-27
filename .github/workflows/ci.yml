@@ -27,3 +27,13 @@ jobs:
         run: npm test
       - name: Secret & privacy hygiene check
         run: node scripts/pack.mjs --check
+  e2e-browser:
+    name: Browser E2E (Windows + Edge, offline mock transport)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run real browser E2E suite (2 rounds)
+        run: node scripts/e2e-browser.mjs --rounds=2
