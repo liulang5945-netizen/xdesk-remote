@@ -13,7 +13,7 @@ test('panel serves UI, protocol module and accepts encoded input', async () => {
     const proto = await fetch(url + 'protocol.mjs');
     assert.equal(proto.status, 200);
     const st = await (await fetch(url + 'api/status')).json();
-    assert.equal(st.version, '1.2.0');
+    assert.equal(st.version, '1.2.1');
     assert.equal(st.hasToken, false);
     const b64 = Buffer.from(encodeInputMessage({ keyboardMsg: { action: KeyAction.KEY_DOWN, virtualKey: 65 } })).toString('base64');
     const r = await (await fetch(url + 'api/input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base64: b64 }) })).json();

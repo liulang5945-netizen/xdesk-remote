@@ -181,7 +181,7 @@ export class RemoteDeskSession {
       'business_id=6000', `sessionid=${connId}`,
       `traceid=${traceId || cryptoRandomUuid()}`,
       `deviceid=${peerDeviceId}`, 'version=latest', `userid=${userId}`,
-      'codec=2&pixel_format=420&appid=remotedesktop',
+      `codec=${qOpt.codec}&pixel_format=420&appid=remotedesktop`,
       `instance_id=${instanceId}`, `resw=${qOpt.width}&resh=${qOpt.height}&render_timeout=0&framerate=${qOpt.fps}`,
       `instance_ext=${instanceExt}`, `cgmanager=${cgmanager}`
     ].join('&');
@@ -206,11 +206,13 @@ export function normalizeQuality(quality) {
     const n = Math.round(Number(v));
     return Number.isFinite(n) && n >= min && n <= max ? n : def;
   };
+  // codec=1 is H.264 (browser-decodable); codec=2 requests the non-H.264 stream used by native mobile decoders.
   return {
     preset: preset ? q.preset : (q.preset === 'custom' ? 'custom' : 'balanced'),
     width: clamp(q.width, 640, 3840, preset ? preset.width : 1920),
     height: clamp(q.height, 360, 2160, preset ? preset.height : 1080),
-    fps: clamp(q.fps, 15, 60, preset ? preset.fps : 30)
+    fps: clamp(q.fps, 15, 60, preset ? preset.fps : 30),
+    codec: q.codec !== undefined ? (Number(q.codec) === 1 || Number(q.codec) === 0 ? '1' : '2') : '1'
   };
 }
 

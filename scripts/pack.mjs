@@ -23,6 +23,7 @@ function walk(dir, out = []) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (EXCLUDED_NAMES.has(ent.name)) continue;
     if (ent.name.startsWith('.env') && ent.name !== '.env.example') continue;
+    if (ent.name.endsWith('.miora')) continue;
     const full = path.join(dir, ent.name);
     if (ent.isDirectory()) walk(full, out);
     else if (ent.isFile()) out.push(full);

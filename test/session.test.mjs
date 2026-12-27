@@ -114,6 +114,23 @@ test('gatewayPull posts the offer to /webrtc/v1/pullstream and unwraps the answe
   } finally { srv.close(); }
 });
 
+test('prepareView defaults to browser-decodable H.264 (codec=1) even without quality argument', async () => {
+  const seen = [];
+  const { srv, base } = await startMock((r) => {
+    seen.push(r);
+    if (r.url === ROUTES.pushtoken) return { body: { code: 0, data: { token: 'pt-1' } } };
+    if (r.url === ROUTES.alloc) return { body: { code: 0, data: { connId: 'conn-h264' } } };
+    if (r.url === ROUTES.urlsign) return { body: { code: 0, data: { signedStreamUrl: 'webrtc://signed' } } };
+    return { status: 404, body: { code: 404, message: 'nope' } };
+  });
+  try {
+    const c = new RemoteDeskSession({ baseUrl: base, token: JWT });
+    await c.prepareView({ deviceId: DEV, peerDeviceId: 'peer-1' });
+    const signBody = seen.find((x) => x.url === ROUTES.urlsign).body;
+    assert.ok(signBody.streamUrl.includes('codec=1&'), signBody.streamUrl);
+  } finally { srv.close(); }
+});
+
 test('missing required params fail locally with clear messages', async () => {
   const c = new RemoteDeskSession({ baseUrl: 'http://127.0.0.1:1', token: 't' });
   await assert.rejects(() => c.alloc({ deviceId: DEV }), /peerDeviceId/);
@@ -153,7 +170,7 @@ test('payloads override lets us drop in confirmed request schemas without code c
 });
 
 test('prepareView propagates quality preset and clamps custom dimensions into urlsign streamUrl', async () => {
-  assert.deepEqual(normalizeQuality({ preset: 'smooth' }), { preset: 'smooth', width: 1280, height: 720, fps: 30 });
+  assert.deepEqual(normalizeQuality({ preset: 'smooth' }), { preset: 'smooth', width: 1280, height: 720, fps: 30, codec: '1' });
   assert.equal(normalizeQuality({ preset: 'custom', width: 99999, height: 10, fps: 500 }).width, 1920);
   assert.equal(QUALITY_PRESETS.hd.fps, 60);
 
@@ -168,8 +185,9 @@ test('prepareView propagates quality preset and clamps custom dimensions into ur
   try {
     const c = new RemoteDeskSession({ baseUrl: base, token: JWT });
     const s = await c.prepareView({ deviceId: DEV, peerDeviceId: 'peer-1', quality: { preset: 'hd' } });
-    assert.deepEqual(s.quality, { preset: 'hd', width: 1920, height: 1080, fps: 60 });
+    assert.deepEqual(s.quality, { preset: 'hd', width: 1920, height: 1080, fps: 60, codec: '1' });
     const signBody = seen.find((x) => x.url === ROUTES.urlsign).body;
     assert.ok(signBody.streamUrl.includes('resw=1920&resh=1080&render_timeout=0&framerate=60'), signBody.streamUrl);
+    assert.ok(signBody.streamUrl.includes('codec=1&'), 'default streamUrl must request browser-decodable H.264 (codec=1)');
   } finally { srv.close(); }
 });

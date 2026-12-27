@@ -707,6 +707,7 @@ import { encodeInputMessage, decodeInputMessage, MouseAction, KeyAction, Keyboar
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const DEMO = params.get('demo') === '1';
+const DIAG = params.get('diag') === '1';
 
 const QUALITY = {
   smooth:   { label: '流畅', width: 1280, height: 720,  fps: 30 },
@@ -719,6 +720,7 @@ const DC_LABELS = ['protobuf', 'META_HUB', 'SDKVersion', 'detection', 'rtt_probe
 // ---------------- state ----------------
 let devices = [];
 let selectedDevice = null;
+let selfDeviceId = '';
 let navMode = 'detail'; // 'detail' | 'all' | 'guide'
 let qualityPreset = 'balanced', activeQualityKey = 'balanced', qualityDirty = false;
 let view = { fit: 'contain', zoom: 100, panX: 0, panY: 0 };
@@ -726,6 +728,7 @@ let privacyEnabled = false, kbdPaused = false, pseudoFull = false, fillMode = fa
 let pc = null, dcs = {}, session = null, connecting = false, targetSize = { w: 1920, h: 1080 };
 let pendingInput = [], userId = '', userName = 'PC Controller';
 let sessionStartAt = 0, timerInterval = null, statsTimer = null, prevStats = null, idleTimer = null;
+let gotConnId = false, diagTick = 0, lastSessionConnId = '';
 let gatewayIpsFromServer = [];
 
 // ---------------- helpers ----------------
@@ -773,6 +776,7 @@ async function refreshStatus() {
     $('gatewayIpsInput').value = gatewayIpsFromServer.join(', ');
     $('apiBaseInput').value = s.apiBase || '';
     applyAuthUi(s);
+    try { const me = await j('/api/self'); if (me && me.deviceId) selfDeviceId = me.deviceId; } catch {}
   } catch (e) {
     $('authText').textContent = '面板服务连接失败';
     $('authChip').className = 'auth-chip warn';
@@ -854,7 +858,10 @@ async function loadDevices(silent = true) {
     renderAllDevicesGrid();
     renderDetail();
     if (!selectedDevice) {
-      const first = devices.find((d) => d.onlineFlag && Number(d.xdeskViewFlag) === 1 && d.deviceType === 'local') || devices.find((d) => d.onlineFlag);
+      const notSelf = (d) => d.deviceId !== selfDeviceId && $('peerId').value.trim() !== d.deviceId;
+      const first = devices.find((d) => d.onlineFlag && Number(d.xdeskViewFlag) === 1 && d.deviceType === 'local' && notSelf(d))
+        || devices.find((d) => d.onlineFlag && Number(d.xdeskViewFlag) === 1 && d.deviceType === 'local')
+        || devices.find((d) => d.onlineFlag);
       if (first) selectDevice(first.deviceId, false);
     } else {
       selectedDevice = devices.find((d) => d.deviceId === selectedDevice.deviceId) || selectedDevice;
@@ -1080,6 +1087,7 @@ function toggleKbdPaused() {
 }
 $('btn-toggle-kbd').onclick = toggleKbdPaused;
 
+$('btn-enter-desktop').onclick = () => connectSession();
 $('qConnect').onclick = () => connectSession();
 $('qHighQ').onclick = () => { setQuality('hd'); toast('已设为「高清 1080P 60fps」，点击「进入桌面」生效'); connectSession(); };
 $('qSmooth').onclick = () => { setQuality('smooth'); $('maxBitrate').value = '4000'; toast('已切换弱网流畅模式（720p30 + 4Mbps 上限）'); };
@@ -1213,6 +1221,7 @@ async function connectSession(opts = {}) {
       return;
     }
     session = p.session;
+    lastSessionConnId = session.connId || '';
     gatewayIpsFromServer = Array.isArray(p.gatewayIps) && p.gatewayIps.length ? p.gatewayIps : gatewayIpsFromServer;
     userId = session.userId || ''; userName = session.userName || 'PC Controller';
     activeQualityKey = qualityPreset; qualityDirty = false; syncReconnectBtn(); setControlQualityBadge();
@@ -1229,6 +1238,7 @@ async function connectSession(opts = {}) {
 
 async function disconnectSession() {
   const wasInSession = document.body.classList.contains('mode-session');
+  const stoppedConnId = lastSessionConnId;
   closePc();
   const hadSession = !!session;
   session = null; qualityDirty = false; syncReconnectBtn(); setQuality(qualityPreset);
@@ -1237,7 +1247,7 @@ async function disconnectSession() {
   setPseudoFull(false);
   if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
   if (hadSession && !DEMO) {
-    try { await j('/api/remote/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch {}
+    try { await j('/api/remote/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ connId: stoppedConnId || undefined }) }); } catch {}
   }
   document.body.classList.remove('mode-session');
   $('demoDesktop').style.display = 'none';
@@ -1246,7 +1256,9 @@ async function disconnectSession() {
 }
 $('btn-disconnect').onclick = disconnectSession;
 window.addEventListener('beforeunload', () => {
-  if (session && !DEMO) navigator.sendBeacon('/api/remote/stop', new Blob(['{}'], { type: 'application/json' }));
+  if (session && !DEMO && lastSessionConnId) {
+    try { navigator.sendBeacon('/api/remote/stop', new Blob([JSON.stringify({ connId: lastSessionConnId })], { type: 'application/json' })); } catch {}
+  }
 });
 
 // ---------------- WebRTC ----------------
@@ -1315,7 +1327,7 @@ function gatherComplete(peerConn) {
 }
 
 function closePc() {
-  clearInterval(statsTimer); statsTimer = null; prevStats = null;
+  clearInterval(statsTimer); statsTimer = null; prevStats = null; gotConnId = false; diagTick = 0;
   if (pc) { try { pc.close(); } catch {} pc = null; }
   $('video').srcObject = null;
   dcs = {};
@@ -1327,6 +1339,7 @@ function onDataChannel(label, data) {
   let msg;
   try { msg = decodeInputMessage(new Uint8Array(data)); } catch { return; }
   if (msg.jpMsg && msg.jpMsg.action === JpAction.CONN_ID) {
+    gotConnId = true;
     const cu = { userId, userName, deviceId: session && session.peerDeviceId, deviceName: 'WorkBuddy PC Controller' };
     sendCtl({ jpMsg: { action: JpAction.CONN_ID_ACK, connIdAck: msg.jpMsg.connIdData } });
     sendCtl({
@@ -1411,6 +1424,35 @@ async function pollStats() {
   $('hBr').textContent = kbps != null ? fmtBitrate(kbps) : '--';
   $('hJit').textContent = jit != null ? jit.toFixed(1) + ' ms' : '--';
   $('hLoss').textContent = lossPct != null ? lossPct.toFixed(2) + '%' : '--';
+
+  // Optional diagnostics beacon (?diag=1 only; telemetry only, no tokens or stream URLs).
+  if (!DIAG || DEMO || (++diagTick % 3 !== 0 && diagTick !== 1)) return;
+  const codecStat = inbound && inbound.codecId ? report.get(inbound.codecId) : null;
+  const protoDc = dcs['protobuf'];
+  try {
+    j('/api/diag', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pcState: pc.connectionState,
+        iceState: pc.iceConnectionState,
+        codec: codecStat ? String(codecStat.mimeType || '') : '',
+        fmtp: codecStat && codecStat.sdpFmtpLine ? String(codecStat.sdpFmtpLine).slice(0, 80) : '',
+        pkts: inbound ? (inbound.packetsReceived || 0) : 0,
+        lost: inbound ? (inbound.packetsLost || 0) : 0,
+        bytes: inbound ? (inbound.bytesReceived || 0) : 0,
+        framesRecv: inbound ? (inbound.framesReceived || 0) : 0,
+        framesDec: inbound ? (inbound.framesDecoded || 0) : 0,
+        keyFrames: inbound ? (inbound.keyFramesDecoded || 0) : 0,
+        dropped: inbound ? (inbound.framesDropped || 0) : 0,
+        decoder: inbound && inbound.decoderImplementation ? String(inbound.decoderImplementation) : '',
+        vw: video.videoWidth || 0, vh: video.videoHeight || 0, curTime: Number((video.currentTime || 0).toFixed(2)),
+        readyState: video.readyState || 0,
+        protoDc: protoDc ? protoDc.readyState : 'none',
+        dcOpenCount: Object.values(dcs).filter((d) => d.readyState === 'open').length,
+        gotConnId, privacyEnabled
+      })
+    }).catch(() => {});
+  } catch {}
 }
 
 // Demo desktop renderer (synthetic wallpaper + code window; contains zero personal data)
@@ -1603,9 +1645,18 @@ setInterval(() => {
 setInterval(() => { if (!session && !DEMO) loadDevices(true); }, 20000);
 
 // ---------------- Boot ----------------
-refreshStatus();
-loadDevices(true);
-setQuality('balanced');
+(async () => {
+  await refreshStatus();
+  await loadDevices(true);
+  setQuality('balanced');
+  if (params.get('auto') === '1' && !DEMO) {
+    if (!selectedDevice || selectedDevice.deviceId === selfDeviceId) {
+      const cand = devices.find((d) => d.onlineFlag && Number(d.xdeskViewFlag) === 1 && d.deviceType === 'local' && d.deviceId !== selfDeviceId);
+      if (cand) selectDevice(cand.deviceId, false);
+    }
+    if (selectedDevice) connectSession();
+  }
+})();
 if (DEMO) {
   document.body.classList.add('no-anim');
   setTimeout(() => {

@@ -9,7 +9,7 @@ import { RemoteDeskSession, ROUTES } from './session.mjs';
 import { createPanel } from './panel.mjs';
 import { ensureConfigured, publicStatus } from './autoconfig.mjs';
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 let panelSingleton = null;
 const CONFIG_PATH = process.env.XDESK_CONFIG || '';
 const DEFAULT_BASE = process.env.XDESK_API_BASE || 'https://www.codebuddy.cn';

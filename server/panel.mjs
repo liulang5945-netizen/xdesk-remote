@@ -14,7 +14,7 @@ import {
 export { readLocalDeviceIdentity } from './autoconfig.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 export const UI_TITLE = 'XDesk 远程控制台';
 const DEFAULT_GATEWAY_IPS = ['223.95.57.197'];
 
@@ -31,7 +31,7 @@ function readBody(req) {
 }
 
 export function createPanel({ configPath, token, autoConfig = false, extractor = extractTokenFromDesktop } = {}) {
-  const state = { session: null, lastInputs: [], lastPeer: null, mediaAnswer: null, targetName: null };
+  const state = { session: null, lastInputs: [], lastPeer: null, mediaAnswer: null, targetName: null, diags: [] };
 
   async function readyToken() {
     if (token) return token;
@@ -175,7 +175,7 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
           state.lastPeer = String(peerDeviceId);
           state.targetName = body.targetName || body.deviceId;
           return json(res, 200, { ok: true, session: s, gatewayIps: Array.isArray(cfg.gatewayIps) && cfg.gatewayIps.length ? cfg.gatewayIps : DEFAULT_GATEWAY_IPS });
-        } catch (e) { return json(res, 200, { error: e.message }); }
+        } catch (e) { console.error('[panel] prepare failed:', e.message); return json(res, 200, { error: e.message }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/remote/pull') {
         const body = await readBody(req);
@@ -187,19 +187,26 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
         try {
           const ips = (Array.isArray(cfg.gatewayIps) && cfg.gatewayIps.length) ? cfg.gatewayIps : (Array.isArray(body.gatewayIps) && body.gatewayIps.length ? body.gatewayIps : DEFAULT_GATEWAY_IPS);
           const ans = await gatewayPull({ signedStreamUrl: sess.signedStreamUrl, offerSdp: String(body.offerSdp), offerType: body.offerType || 'offer', gatewayIps: ips });
-          if (ans.errcode !== 0) return json(res, 200, { error: 'pullstream errcode=' + ans.errcode + ' ' + (ans.errmsg || '') });
+          if (ans.errcode !== 0) { console.error('[panel] pullstream errcode=' + ans.errcode + ' ' + (ans.errmsg || '')); return json(res, 200, { error: 'pullstream errcode=' + ans.errcode + ' ' + (ans.errmsg || '') }); }
           api.start({ connId: sess.connId }).catch(() => {});
           state.mediaAnswer = ans;
           return json(res, 200, { ok: true, type: (ans.remotesdp && ans.remotesdp.type) || 'answer', sdp: ans.remotesdp && ans.remotesdp.sdp, gatewayIp: ans.gatewayIp });
-        } catch (e) { return json(res, 200, { error: e.message }); }
+        } catch (e) { console.error('[panel] pull failed:', e.message); return json(res, 200, { error: e.message }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/remote/stop') {
         const body = await readBody(req);
         const sess = state.session || body.session || {};
-        const connId = sess.connId || body.connId;
-        state.session = null;
-        state.mediaAnswer = null;
-        state.targetName = null;
+        const activeConnId = sess.connId || null;
+        // Guard against cross-tab / stale-tab stop calls killing an unrelated active session.
+        if (body.connId && activeConnId && body.connId !== activeConnId) {
+          return json(res, 200, { ok: true, ignored: true });
+        }
+        const connId = body.connId || activeConnId;
+        if (!body.connId || body.connId === activeConnId) {
+          state.session = null;
+          state.mediaAnswer = null;
+          state.targetName = null;
+        }
         if (!connId) return json(res, 200, { ok: true, skipped: true });
         const { tok, api } = await client();
         if (!tok) return json(res, 200, { ok: true, skipped: true });
@@ -233,6 +240,21 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
         return json(res, 200, { ok: true, accepted: item, transport: 'datachannel' });
       }
       if (req.method === 'GET' && url.pathname === '/api/inputs') return json(res, 200, { inputs: state.lastInputs });
+      if (req.method === 'POST' && url.pathname === '/api/diag') {
+        const body = await readBody(req);
+        // Keep only primitive telemetry fields, bounded in size; never log tokens or URLs.
+        const clean = {};
+        for (const [k, v] of Object.entries(body).slice(0, 30)) {
+          if (typeof v === 'number' || typeof v === 'boolean' || v === null) clean[k] = v;
+          else if (typeof v === 'string') clean[k] = v.slice(0, 120);
+        }
+        clean.ts = new Date().toISOString();
+        state.diags.push(clean);
+        if (state.diags.length > 20) state.diags.shift();
+        console.log('[diag]', JSON.stringify(clean));
+        return json(res, 200, { ok: true });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/diag') return json(res, 200, { diags: state.diags });
       if (req.method === 'POST' && url.pathname === '/api/session-action') {
         const body = await readBody(req);
         const { api } = await client();

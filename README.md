@@ -125,6 +125,7 @@ npm start
 | `pull URL parameter not owned` / `CONV_SYNC_4031` | 拉流签名 `deviceid` 不等于 `alloc` 的 `peerDeviceId`。本工具已自动取本机设备身份，**不要在设置里乱填 `defaultPeerDeviceId` 覆盖项**。 |
 | 画面黑屏或 WebRTC `failed` | 当前网络出口到默认媒体边缘节点不可达。到「控制中心 → 设置 → 媒体网关 IP」填入可达边缘节点 IP（多个用英文逗号分隔），保存后重连。 |
 | 自动提取令牌失败 | 1) 确认本机 WorkBuddy 桌面端**已打开并登录**；2) 确认 `python --version` 可用（自动提取依赖 Python 3，零第三方库）；3) 使用「设置 → 手动粘贴 Token」。 |
+| 黑屏、`0 fps` 但码率有值 | 拉流编码必须是浏览器可解的 H.264。本工具默认 `codec=1`（H.264）；若误改为 `codec=2` 会拉到非 H.264 流导致浏览器无法解码。 |
 | `原画 2K60` 卡顿 | 对目标机编码性能和上行带宽要求高。切到「高清 1080p60」并把码率上限设为 15 Mbps，或弱网用 720p30 + 4 Mbps。 |
 
 ---

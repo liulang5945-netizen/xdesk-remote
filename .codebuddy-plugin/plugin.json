@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "xdesk-remote",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "在 WorkBuddy 里用一台电脑远程查看并操作另一台电脑（xDesk 协议：alloc→urlsign→WebRTC 拉流→DataChannel 输入）。控制端身份自动取本机登录设备，支持跨 PC 部署。",
   "author": {
     "name": "WorkBuddy User"
