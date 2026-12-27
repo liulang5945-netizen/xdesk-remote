@@ -67,9 +67,10 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(fs.readFileSync(path.join(HERE, '..', 'web', 'index.html')));
       }
-      if (req.method === 'GET' && url.pathname === '/protocol.mjs') {
+      if (req.method === 'GET' && (url.pathname === '/protocol.mjs' || url.pathname === '/input-tracker.mjs')) {
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-        return res.end(fs.readFileSync(path.join(HERE, 'protocol.mjs')));
+        const fp = url.pathname === '/protocol.mjs' ? path.join(HERE, 'protocol.mjs') : path.join(HERE, '..', 'web', 'input-tracker.mjs');
+        return res.end(fs.readFileSync(fp));
       }
       if (req.method === 'GET' && url.pathname === '/api/status') {
         if (autoConfig) await ensureConfigured({ explicitPath: configPath, extractor });

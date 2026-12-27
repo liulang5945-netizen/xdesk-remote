@@ -554,7 +554,8 @@
     <button class="cap-btn" id="btn-full-cap" title="全屏 (Ctrl+Alt+F)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>全屏
     </button>
-    <button class="cap-btn danger" id="btn-disconnect" title="结束远控 (Shift+Esc)">断开</button>
+    <button class="cap-btn" id="btn-pause-input" title="暂停所有键鼠发送并立即释放远端按住的按键（快捷键 Ctrl+Esc）">暂停输入</button>
+    <button class="cap-btn danger" id="btn-disconnect" title="释放全部按键并结束远控 (Shift+Esc)">断开</button>
   </div>
 
   <div id="hud">
@@ -567,7 +568,7 @@
     <div class="hud-row wide"><span>分辨率</span><b id="hRes">--</b></div>
   </div>
 
-  <div id="sessHint">点击画面接管键鼠 · Ctrl+Esc 暂停键鼠发送 · Ctrl+Alt+F 全屏 · Shift+Esc 断开</div>
+  <div id="sessHint">Ctrl+Esc 急停键鼠（自动释放远端按键） · Ctrl+Alt+F 全屏 · Shift+Esc 释放并断开</div>
 
   <div id="sessOverlay">
     <div id="ovSpinner" class="spinner"></div>
@@ -703,6 +704,7 @@
 
 <script type="module">
 import { encodeInputMessage, decodeInputMessage, MouseAction, KeyAction, KeyboardLocation, JpAction, NegotiateType } from '/protocol.mjs';
+import { InputTracker } from '/input-tracker.mjs';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -728,7 +730,8 @@ let privacyEnabled = false, kbdPaused = false, pseudoFull = false, fillMode = fa
 let pc = null, dcs = {}, session = null, connecting = false, targetSize = { w: 1920, h: 1080 };
 let pendingInput = [], userId = '', userName = 'PC Controller';
 let sessionStartAt = 0, timerInterval = null, statsTimer = null, prevStats = null, idleTimer = null;
-let gotConnId = false, diagTick = 0, lastSessionConnId = '';
+let gotConnId = false, diagTick = 0, lastSessionConnId = '', disconnecting = false;
+const tracker = new InputTracker();
 let gatewayIpsFromServer = [];
 
 // ---------------- helpers ----------------
@@ -979,6 +982,7 @@ $('navQuality').onclick = () => openDrawer('quality');
 // ---------------- Drawer ----------------
 let drawerTab = 'quality';
 function openDrawer(tab) {
+  releaseAllRemoteInputs();
   drawerTab = tab || drawerTab;
   $('drawer').classList.add('open');
   $('drawerMask').classList.add('open');
@@ -1079,12 +1083,26 @@ function syncPrivacyUi() {
 $('qPrivacy').onclick = togglePrivacy;
 $('btn-toggle-privacy').onclick = togglePrivacy;
 
-function toggleKbdPaused() {
-  kbdPaused = !kbdPaused;
-  $('btn-toggle-kbd').textContent = (kbdPaused ? '恢复' : '暂停') + '键盘发送（快捷键 Ctrl+Esc）';
-  $('inputStateText').textContent = kbdPaused ? '键盘发送已暂停，所有键盘输入留在本机。' : '键盘未暂停，焦点在画面时输入发送到远端。';
-  toast(kbdPaused ? '键盘输入已切回本地' : '键盘输入已恢复发送至远端');
+function syncPauseUi() {
+  $('btn-toggle-kbd').textContent = (kbdPaused ? '恢复' : '暂停') + '键鼠发送（快捷键 Ctrl+Esc）';
+  $('inputStateText').textContent = kbdPaused ? '键鼠发送已暂停，所有输入留在本机。' : '键鼠未暂停，焦点在画面时输入发送到远端。';
+  const pb = $('btn-pause-input');
+  pb.textContent = kbdPaused ? '恢复输入' : '暂停输入';
+  pb.classList.toggle('active', kbdPaused);
 }
+function toggleKbdPaused(force) {
+  const next = typeof force === 'boolean' ? force : !kbdPaused;
+  if (next) {
+    // Always release held remote keys/buttons BEFORE pausing so nothing latches on the host.
+    releaseAllRemoteInputs();
+    kbdPaused = true;
+  } else {
+    kbdPaused = false;
+  }
+  syncPauseUi();
+  toast(kbdPaused ? '键鼠输入已暂停（已释放远端全部按键）' : '键鼠输入已恢复发送至远端');
+}
+$('btn-pause-input').onclick = () => toggleKbdPaused();
 $('btn-toggle-kbd').onclick = toggleKbdPaused;
 
 $('btn-enter-desktop').onclick = () => connectSession();
@@ -1237,8 +1255,13 @@ async function connectSession(opts = {}) {
 }
 
 async function disconnectSession() {
+  if (disconnecting) return;
+  disconnecting = true;
   const wasInSession = document.body.classList.contains('mode-session');
   const stoppedConnId = lastSessionConnId;
+  // Send KEY_UP / BUTTON_UP releases first and give DataChannel a brief window to transmit before closing.
+  releaseAllRemoteInputs();
+  try { await new Promise((r) => setTimeout(r, 120)); } catch {}
   closePc();
   const hadSession = !!session;
   session = null; qualityDirty = false; syncReconnectBtn(); setQuality(qualityPreset);
@@ -1252,6 +1275,7 @@ async function disconnectSession() {
   document.body.classList.remove('mode-session');
   $('demoDesktop').style.display = 'none';
   closeDrawer();
+  disconnecting = false;
   if (wasInSession) { toast('已断开远控连接'); loadDevices(true); }
 }
 $('btn-disconnect').onclick = disconnectSession;
@@ -1328,6 +1352,8 @@ function gatherComplete(peerConn) {
 
 function closePc() {
   clearInterval(statsTimer); statsTimer = null; prevStats = null; gotConnId = false; diagTick = 0;
+  pendingInput.length = 0;
+  tracker.keys.clear(); tracker.buttons.clear();
   if (pc) { try { pc.close(); } catch {} pc = null; }
   $('video').srcObject = null;
   dcs = {};
@@ -1355,11 +1381,20 @@ function onDataChannel(label, data) {
     for (const b of pend) sendCtl(b);
   }
 }
-function sendCtl(body) {
+function sendCtl(body, bypassQueue = false) {
   if (DEMO) return;
   const dc = dcs['protobuf'];
-  if (!dc || dc.readyState !== 'open') { if (session) pendingInput.push(body); return; }
+  if (!dc || dc.readyState !== 'open') {
+    if (!bypassQueue && session && pendingInput.length < 60) pendingInput.push(body);
+    return;
+  }
   try { dc.send(encodeInputMessage(body)); } catch { /* ignore transient send errors */ }
+}
+function releaseAllRemoteInputs() {
+  const msgs = tracker.releaseAll();
+  // Discard any stale queued presses so they can never be flushed after releases.
+  pendingInput.length = 0;
+  for (const m of msgs) sendCtl(m, true);
 }
 
 // ---------------- Stats / Latency ----------------
@@ -1567,14 +1602,17 @@ video.addEventListener('loadedmetadata', () => { if (video.videoWidth) targetSiz
 stage.addEventListener('contextmenu', (e) => e.preventDefault());
 
 let panDrag = null, moveQueued = null, moveScheduled = false;
+const btnIdOf = (b) => (b === 2 ? 3 : (b === 1 ? 2 : 1));
 video.addEventListener('pointerdown', (e) => {
   if (e.button === 1) {
     e.preventDefault(); panDrag = { x: e.clientX, y: e.clientY, px: view.panX, py: view.panY };
     try { video.setPointerCapture(e.pointerId); } catch {}
     return;
   }
+  if (kbdPaused) return;
   const p = toTarget(e);
-  sendCtl({ mouseMsg: { action: MouseAction.BUTTON_DOWN, buttonData: { buttonId: e.button === 2 ? 3 : (e.button === 1 ? 2 : 1), x: p.x, y: p.y } } });
+  const m = tracker.mouseDown(btnIdOf(e.button), p.x, p.y);
+  if (m) sendCtl(m);
 });
 video.addEventListener('pointermove', (e) => {
   if (panDrag) { view.panX = panDrag.px + (e.clientX - panDrag.x); view.panY = panDrag.py + (e.clientY - panDrag.y); applyViewTransform(); return; }
@@ -1583,46 +1621,61 @@ video.addEventListener('pointermove', (e) => {
   moveScheduled = true;
   requestAnimationFrame(() => {
     moveScheduled = false;
-    if (!moveQueued) return;
+    if (!moveQueued || kbdPaused) return;
     const p = toTarget(moveQueued);
+    tracker.setPos(p.x, p.y);
     sendCtl({ mouseMsg: { action: MouseAction.MOUSE_MOVE, moveData: { x: p.x, y: p.y } } });
   });
 });
 window.addEventListener('pointerup', (e) => {
   if (panDrag) { panDrag = null; return; }
-  if (!session || e.target !== video) return;
-  const p = toTarget(e);
-  sendCtl({ mouseMsg: { action: MouseAction.BUTTON_UP, buttonData: { buttonId: e.button === 2 ? 3 : (e.button === 1 ? 2 : 1), x: p.x, y: p.y } } });
-});
-video.addEventListener('dblclick', (e) => { const p = toTarget(e); sendCtl({ mouseMsg: { action: MouseAction.BUTTON_DB_CLICK, buttonData: { buttonId: 1, x: p.x, y: p.y } } }); });
+  // Release tracked mouse button regardless of where pointer ended up, bypassing pause flags.
+  const m = tracker.mouseUp(btnIdOf(e.button), undefined, undefined);
+  if (m) sendCtl(m, true);
+}, true);
+video.addEventListener('dblclick', (e) => { if (kbdPaused) return; const p = toTarget(e); sendCtl({ mouseMsg: { action: MouseAction.BUTTON_DB_CLICK, buttonData: { buttonId: 1, x: p.x, y: p.y } } }); });
 video.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (e.ctrlKey) { view.zoom = Math.max(50, Math.min(200, view.zoom + (e.deltaY < 0 ? 10 : -10))); applyViewTransform(); return; }
+  if (kbdPaused) return;
   const p = toTarget(e), d = e.deltaY < 0 ? 120 : -120;
   sendCtl({ mouseMsg: { action: e.shiftKey ? MouseAction.HORIZONTAL_WHEEL : MouseAction.VERTICAL_WHEEL, wheelData: { wheelDelta: d, x: p.x, y: p.y } } });
 }, { passive: false });
 
+// Blur buttons inside control surfaces after click so Space/Enter doesn't re-trigger local buttons.
+document.addEventListener('click', (e) => {
+  const b = e.target && e.target.closest && e.target.closest('#topCapsule button, #drawer button, #toolbar button');
+  if (b) b.blur();
+}, true);
+
 window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey && e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); toggleFullscreen(); return; }
+  if (e.ctrlKey && e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); releaseAllRemoteInputs(); toggleFullscreen(); return; }
   if (e.ctrlKey && e.key === 'Escape') { e.preventDefault(); if (document.body.classList.contains('mode-session')) toggleKbdPaused(); return; }
   if (e.key === 'Escape' && e.shiftKey) { e.preventDefault(); if (document.body.classList.contains('mode-session')) disconnectSession(); return; }
-  if (e.key === 'Escape' && isFull()) { e.preventDefault(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else setPseudoFull(false); return; }
-  if (e.key === 'Escape' && $('drawer').classList.contains('open')) { e.preventDefault(); closeDrawer(); return; }
+  if (e.key === 'Escape' && isFull()) { e.preventDefault(); releaseAllRemoteInputs(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else setPseudoFull(false); return; }
+  if (e.key === 'Escape' && $('drawer').classList.contains('open')) { e.preventDefault(); releaseAllRemoteInputs(); closeDrawer(); return; }
   if (!document.body.classList.contains('mode-session') || kbdPaused) return;
-  const inField = e.target && e.target.closest && e.target.closest('input, select, textarea');
+  if ($('drawer').classList.contains('open')) return; // keep local keys when using Control Center drawer
+  const inField = e.target && e.target.closest && e.target.closest('input, select, textarea, button');
   if (inField) return;
-  const vk = keyToVK(e); if (vk === null) return;
+  const vk = e.keyCode || keyToVK(e); if (!vk) return;
   e.preventDefault();
-  sendCtl({ keyboardMsg: { action: KeyAction.KEY_DOWN, virtualKey: vk, location: locOf(e) } });
-});
+  const m = tracker.keyDown(e.code || String(vk), vk, locOf(e), !!e.repeat);
+  if (m) sendCtl(m);
+}, true);
+
 window.addEventListener('keyup', (e) => {
-  if (!document.body.classList.contains('mode-session') || kbdPaused) return;
-  const inField = e.target && e.target.closest && e.target.closest('input, select, textarea');
-  if (inField) return;
-  const vk = keyToVK(e); if (vk === null) return;
-  e.preventDefault();
-  sendCtl({ keyboardMsg: { action: KeyAction.KEY_UP, virtualKey: vk, location: locOf(e) } });
-});
+  // Releases are NEVER gated by kbdPaused or drawer state: a pressed key must always be releasable.
+  const m = tracker.keyUp(e.code || String(e.keyCode || ''));
+  if (m) {
+    if (document.body.classList.contains('mode-session')) e.preventDefault();
+    sendCtl(m, true);
+  }
+}, true);
+
+// Safety net: if user Alt-Tabs away, switches window, or hides tab, release everything on remote immediately.
+window.addEventListener('blur', () => { releaseAllRemoteInputs(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAllRemoteInputs(); });
 
 // Auto-hide top capsule in fullscreen/idle
 function pokeChrome() {
