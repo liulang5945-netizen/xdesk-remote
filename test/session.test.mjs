@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { RemoteDeskSession, CloudApiError, ROUTES, gatewayPull, normalizeQuality, QUALITY_PRESETS } from '../server/session.mjs';
+import { RemoteDeskSession, CloudApiError, ROUTES, gatewayPull, normalizeQuality, QUALITY_PRESETS, FALLBACK_GATEWAY_IP, defaultGatewayIps } from '../server/session.mjs';
 
 function startMock(handler) {
   return new Promise((resolve) => {
@@ -190,4 +190,36 @@ test('prepareView propagates quality preset and clamps custom dimensions into ur
     assert.ok(signBody.streamUrl.includes('resw=1920&resh=1080&render_timeout=0&framerate=60'), signBody.streamUrl);
     assert.ok(signBody.streamUrl.includes('codec=1&'), 'default streamUrl must request browser-decodable H.264 (codec=1)');
   } finally { srv.close(); }
+});
+
+test('gatewayPull excludes failed edge IPs and wraps around when all are excluded', async () => {
+  const hit = [];
+  const s1 = await startMock(() => { hit.push('s1'); return { body: { errcode: 0, remotesdp: { type: 'answer', sdp: 'v=0\r\n' } } }; });
+  const s2 = await startMock(() => { hit.push('s2'); return { body: { errcode: 0, remotesdp: { type: 'answer', sdp: 'v=0\r\n' } } }; });
+  try {
+    const r1 = await gatewayPull({
+      signedStreamUrl: 'webrtc://example/stream',
+      offerSdp: 'v=0\r\n',
+      gatewayIps: [s1.base, s2.base],
+      excludeIps: [s1.base]
+    });
+    assert.equal(r1.gatewayIp, s2.base);
+    assert.deepEqual(hit, ['s2']);
+
+    hit.length = 0;
+    const r2 = await gatewayPull({
+      signedStreamUrl: 'webrtc://example/stream',
+      offerSdp: 'v=0\r\n',
+      gatewayIps: [s1.base, s2.base],
+      excludeIps: [s1.base, s2.base]
+    });
+    assert.equal(r2.gatewayIp, s1.base);
+    assert.deepEqual(hit, ['s1']);
+
+    const defaults = await defaultGatewayIps();
+    assert.ok(Array.isArray(defaults) && defaults.includes(FALLBACK_GATEWAY_IP));
+  } finally {
+    s1.srv.close();
+    s2.srv.close();
+  }
 });

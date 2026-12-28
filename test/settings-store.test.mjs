@@ -26,15 +26,19 @@ test('normalizeSettings whitelists fields, clamps ranges and ignores bad input',
   assert.equal(s.zoom, 200);
   assert.equal(s.hudEnabled, false);
   assert.equal(s.lastDeviceId, 'abc-123');
+  assert.equal(s.keyRepeat, false);
+  assert.equal(s.autoReconnect, true);
   assert.equal(s.token, undefined);
   assert.equal(s.unknownKey, undefined);
 
-  const s2 = normalizeSettings({ qualityPreset: 'smooth', privacyScreen: false, maxBitrate: -5, zoom: 10, fit: 'fill' }, s);
+  const s2 = normalizeSettings({ qualityPreset: 'smooth', privacyScreen: false, maxBitrate: -5, zoom: 10, fit: 'fill', keyRepeat: true, autoReconnect: false }, s);
   assert.equal(s2.qualityPreset, 'smooth');
   assert.equal(s2.privacyScreen, false, 'explicit false must override true');
   assert.equal(s2.maxBitrate, 15000, 'out-of-range bitrate keeps base');
   assert.equal(s2.zoom, 50, 'out-of-range zoom clamps to min 50');
   assert.equal(s2.fit, 'cover', 'invalid fit keeps base');
+  assert.equal(s2.keyRepeat, true);
+  assert.equal(s2.autoReconnect, false);
 });
 
 test('settings persist to backend config and round-trip across independent panels sharing configPath', async () => {
@@ -64,9 +68,11 @@ test('settings persist to backend config and round-trip across independent panel
     assert.ok(!('token' in st), 'status response never contains a raw token property');
 
     // Partial update preserves unspecified fields
-    await fetch(u2 + 'api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uiSettings: { privacyScreen: false } }) });
+    await fetch(u2 + 'api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uiSettings: { privacyScreen: false, keyRepeat: true, autoReconnect: false } }) });
     const st2 = await (await fetch(u2 + 'api/status')).json();
     assert.equal(st2.settings.privacyScreen, false);
+    assert.equal(st2.settings.keyRepeat, true);
+    assert.equal(st2.settings.autoReconnect, false);
     assert.equal(st2.settings.qualityPreset, 'smooth', 'unspecified quality stays fixed');
     p2.close();
   } finally {

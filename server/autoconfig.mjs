@@ -5,8 +5,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+
+const execFileAsync = promisify(execFile);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(HERE, '..');
@@ -125,14 +128,14 @@ export function maskAccount(account) {
 }
 
 let cachedPython = undefined;
-function findPython() {
+async function findPython() {
   if (cachedPython !== undefined) return cachedPython;
   const candidates = process.env.PYTHON
     ? [[process.env.PYTHON, []]]
     : [['python', []], ['py', ['-3']], ['python3', []]];
   for (const [cmd, pre] of candidates) {
     try {
-      execFileSync(cmd, [...pre, '--version'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      await execFileAsync(cmd, [...pre, '--version'], { windowsHide: true, timeout: 5000 });
       cachedPython = [cmd, pre];
       return cachedPython;
     } catch { /* try next */ }
@@ -141,16 +144,17 @@ function findPython() {
   return cachedPython;
 }
 
-export function extractTokenFromDesktop({ timeoutMs = 30000 } = {}) {
-  const py = findPython();
+export async function extractTokenFromDesktop({ timeoutMs = 30000 } = {}) {
+  const py = await findPython();
   if (!py) throw new Error('未找到 Python（自动提取令牌需要本机 Python 3；也可在 config.json 手动配置 token 或设置 XDESK_TOKEN）');
   const [cmd, pre] = py;
   let stdout;
   try {
-    stdout = execFileSync(cmd, [...pre, TOKEN_SCRIPT, '--json'], {
+    const res = await execFileAsync(cmd, [...pre, TOKEN_SCRIPT, '--json'], {
       encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
       env: { ...process.env, WORKBUDDY_CONFIG_DIR: workbuddyConfigDir() }
     });
+    stdout = res.stdout || '';
   } catch (e) {
     const detail = (e.stdout || e.stderr || e.message || '').toString().trim().slice(0, 240);
     throw new Error('未能从本机 WorkBuddy 桌面端自动提取令牌：请先打开并登录 WorkBuddy 桌面端后再试。' + (detail ? `（${detail}）` : ''));
@@ -162,10 +166,16 @@ export function extractTokenFromDesktop({ timeoutMs = 30000 } = {}) {
   return parsed;
 }
 
-// In-flight dedup so concurrent requests don't spawn many Python scans simultaneously.
-let inflight = null;
-let lastAttemptAt = 0;
-let lastError = '';
+// Per-config-target in-flight dedup & cooldown so distinct config paths never collide.
+const stateByPath = new Map();
+function getTargetState(targetPath) {
+  let st = stateByPath.get(targetPath);
+  if (!st) {
+    st = { inflight: null, lastAttemptAt: 0, lastError: '' };
+    stateByPath.set(targetPath, st);
+  }
+  return st;
+}
 
 export async function ensureConfigured({ explicitPath, forceRefreshToken = false, extractor = extractTokenFromDesktop, minIntervalMs = 15000 } = {}) {
   const cfg = loadEffectiveConfig(explicitPath);
@@ -174,16 +184,31 @@ export async function ensureConfigured({ explicitPath, forceRefreshToken = false
   if (!needToken) {
     return { ok: true, token: cfg.token, cfg, configPath: targetPath, refreshed: false, expired: false };
   }
+  const st = getTargetState(targetPath);
   const now = Date.now();
-  if (!forceRefreshToken && lastError && now - lastAttemptAt < minIntervalMs) {
-    return { ok: false, token: cfg.token, cfg, configPath: targetPath, refreshed: false, error: lastError };
+  if (!forceRefreshToken && st.lastError && now - st.lastAttemptAt < minIntervalMs) {
+    return { ok: false, token: cfg.token, cfg, configPath: targetPath, refreshed: false, error: st.lastError };
   }
-  if (!inflight) {
-    lastAttemptAt = now;
-    inflight = Promise.resolve()
+  if (st.inflight && forceRefreshToken) {
+    const prev = await st.inflight;
+    if (prev && !prev.error) {
+      return {
+        ok: true,
+        token: prev.res.token,
+        cfg: loadEffectiveConfig(explicitPath),
+        configPath: prev.saved.configPath,
+        refreshed: true,
+        accountMasked: maskAccount(prev.res.account || decodeJwtPayloadSafe(prev.res.token).nickname),
+        deviceName: prev.res.deviceName || undefined
+      };
+    }
+  }
+  if (!st.inflight) {
+    st.lastAttemptAt = Date.now();
+    const p = Promise.resolve()
       .then(() => extractor())
       .then((res) => {
-        lastError = '';
+        st.lastError = '';
         const identity = readLocalDeviceIdentity();
         const nextCfg = saveConfig({
           token: res.token,
@@ -193,12 +218,15 @@ export async function ensureConfigured({ explicitPath, forceRefreshToken = false
         return { res, saved: nextCfg };
       })
       .catch((e) => {
-        lastError = String(e && e.message || e);
-        return { error: lastError };
+        st.lastError = String(e && e.message || e);
+        return { error: st.lastError };
       })
-      .finally(() => { setTimeout(() => { inflight = null; }, 0); });
+      .finally(() => {
+        if (st.inflight === p) st.inflight = null;
+      });
+    st.inflight = p;
   }
-  const out = await inflight;
+  const out = await st.inflight;
   if (out.error) {
     return { ok: false, token: cfg.token && !isTokenExpired(cfg.token) ? cfg.token : undefined, cfg, configPath: targetPath, error: out.error };
   }

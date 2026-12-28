@@ -8,8 +8,8 @@ import { encodeInputMessage } from './protocol.mjs';
 import { RemoteDeskSession, ROUTES } from './session.mjs';
 import { createPanel } from './panel.mjs';
 import { ensureConfigured, publicStatus } from './autoconfig.mjs';
+import { VERSION } from './version.mjs';
 
-const VERSION = '1.2.1';
 let panelSingleton = null;
 const CONFIG_PATH = process.env.XDESK_CONFIG || '';
 const DEFAULT_BASE = process.env.XDESK_API_BASE || 'https://www.codebuddy.cn';
@@ -138,31 +138,38 @@ async function callTool(name, args) {
           const { url } = await panelSingleton.listen(Number(process.env.XDESK_PANEL_PORT) || 18790);
           panelSingleton.url = url;
         } catch (e) {
-          if (e && e.code === 'EADDRINUSE') { try { panelSingleton.close(); } catch {} panelSingleton = createPanel({ configPath: CONFIG_PATH || undefined, autoConfig: true }); }
-          const { url } = await panelSingleton.listen(0);
-          panelSingleton.url = url;
+          if (e && e.code === 'EADDRINUSE') {
+            try { panelSingleton.close(); } catch {}
+            panelSingleton = createPanel({ configPath: CONFIG_PATH || undefined, autoConfig: true });
+            const { url } = await panelSingleton.listen(0);
+            panelSingleton.url = url;
+          } else {
+            try { panelSingleton.close(); } catch {}
+            panelSingleton = null;
+            throw e;
+          }
         }
       }
       return textResult({ url: panelSingleton.url, note: '只在 127.0.0.1 监听；在浏览器打开即可。' });
     } catch (e) { return textResult('panel failed: ' + e.message, true); }
   }
   if (name === 'xdesk_cloud_request') {
+    const reqPath = String(args.path || '');
+    if (!/^\/console\/as\/[A-Za-z0-9/_.~-]+(\?[^\s#]*)?$/.test(reqPath) || reqPath.includes('..') || reqPath.includes('//')) {
+      return textResult('非法路径：path 必须以 /console/as/ 开头且不包含 .. 或 // 片段。', true);
+    }
     const r = await ensureConfigured({ explicitPath: CONFIG_PATH || undefined });
     const cfg = r.cfg || loadConfig();
     const token = r.token;
     if (!token) return textResult('缺少会话令牌：请登录本机 WorkBuddy 桌面端（或设置 XDESK_TOKEN / 在 config.json 配置 token）。' + (r.error ? ' ' + r.error : ''), true);
-    const base = (cfg.apiBase || DEFAULT_BASE).replace(/\/$/, '');
-    const url = base + (args.path.startsWith('/') ? args.path : '/' + args.path);
+    const refreshToken = async () => { const x = await ensureConfigured({ explicitPath: CONFIG_PATH || undefined, forceRefreshToken: true }); return x.token || null; };
+    const api = new RemoteDeskSession({ baseUrl: cfg.apiBase || DEFAULT_BASE, token, payloads: cfg.sessionPayloads || {}, refreshToken });
     try {
-      const res = await fetch(url, {
-        method: args.method,
-        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: args.body !== undefined && args.method !== 'GET' ? JSON.stringify(args.body) : undefined
-      });
-      const txt = await res.text();
-      let data; try { data = JSON.parse(txt); } catch { data = txt.slice(0, 4000); }
-      return textResult({ status: res.status, data });
-    } catch (e) { return textResult('request failed: ' + e.message, true); }
+      const data = await api.request(args.method, reqPath, args.method !== 'GET' ? args.body : undefined);
+      return textResult({ status: 200, data });
+    } catch (e) {
+      return textResult({ status: e.status ?? null, code: e.code ?? null, error: e.message, data: e.raw }, true);
+    }
   }
   return textResult('unknown tool: ' + name, true);
 }
@@ -194,4 +201,14 @@ rl.on('line', async (line) => {
     if (id !== undefined) send({ jsonrpc: '2.0', id, error: { code: -32000, message: String(e && e.message || e) } });
   }
 });
+function shutdown(exitCode) {
+  if (panelSingleton) {
+    try { panelSingleton.close(); } catch {}
+    panelSingleton = null;
+  }
+  if (exitCode !== undefined) process.exit(exitCode);
+}
+rl.on('close', () => shutdown());
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
 process.stderr.write('xdesk-remote MCP server ' + VERSION + ' ready (stdio)\n');

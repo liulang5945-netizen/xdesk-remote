@@ -29,7 +29,7 @@ try {
       const { url } = await p.listen(0);
       const html = await (await fetch(url)).text();
       const st = await (await fetch(url + 'api/status')).json();
-      if (!html.includes('XDesk 远程控制台') || st.version !== '1.2.0') throw new Error('unexpected panel response');
+      if (!html.includes('XDesk 远程控制台') || st.version !== ${JSON.stringify(pkg.version)}) throw new Error('unexpected panel response: ' + JSON.stringify(st));
       p.close();
       console.log('unpacked smoke OK; html bytes=' + html.length);
     });

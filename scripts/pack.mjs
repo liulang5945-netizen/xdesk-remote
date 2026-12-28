@@ -63,8 +63,8 @@ console.log(`✅ Secret scan clean (${allFiles.length} text/binary files checked
 if (CHECK_ONLY) process.exit(0);
 
 // Release archive payload (plugin runtime bundle).
-const PAYLOAD_ROOTS = ['.codebuddy-plugin', 'ai.workbuddy', 'mcp.json', 'server', 'web', 'skills', 'README.md', 'README_EN.md', 'LICENSE', 'install.cmd'];
-const PAYLOAD_SCRIPTS = ['get_token.py', 'setup.mjs', 'pack.mjs'];
+const PAYLOAD_ROOTS = ['.codebuddy-plugin', 'ai.workbuddy', 'mcp.json', 'package.json', 'server', 'web', 'skills', 'README.md', 'README_EN.md', 'LICENSE', 'install.cmd'];
+const PAYLOAD_SCRIPTS = ['get_token.py', 'setup.mjs'];
 
 const filesToPack = [];
 function addFile(full, arcRel) {

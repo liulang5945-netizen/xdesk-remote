@@ -39,3 +39,20 @@ test('mouseUp releases even when pointer left video bounds', () => {
   assert.ok(up && up.mouseMsg.action === 2 && up.mouseMsg.buttonData.buttonId === 1);
   assert.deepEqual(t.releaseAll(), []);
 });
+
+test('InputTracker allows non-modifier repeats when allowKeyRepeat=true while keeping modifiers suppressed and single KEY_UP', () => {
+  const t = new InputTracker({ allowKeyRepeat: true });
+  const first = t.keyDown('Backspace', 8, 0, false);
+  assert.deepEqual(first, { keyboardMsg: { action: 1, virtualKey: 8, location: 0 } });
+  const rep = t.keyDown('Backspace', 8, 0, true);
+  assert.deepEqual(rep, { keyboardMsg: { action: 1, virtualKey: 8, location: 0, repeat: 1 } });
+
+  // Modifier keys stay suppressed even when allowKeyRepeat is true
+  assert.deepEqual(t.keyDown('ShiftLeft', 16, 1, false), { keyboardMsg: { action: 1, virtualKey: 16, location: 1 } });
+  assert.equal(t.keyDown('ShiftLeft', 16, 1, true), null);
+
+  // Release emits exactly one KEY_UP per held key
+  const ups = t.releaseAll().map((m) => m.keyboardMsg.virtualKey).sort((a, b) => a - b);
+  assert.deepEqual(ups, [8, 16]);
+  assert.deepEqual(t.releaseAll(), []);
+});

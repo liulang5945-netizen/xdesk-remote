@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createPanel } from './panel.mjs';
 import { ensureConfigured, publicStatus, resolveWriteConfigPath } from './autoconfig.mjs';
+import { VERSION } from './version.mjs';
 
 const argv = process.argv.slice(2);
 function argOf(name, fallback) {
@@ -51,7 +52,7 @@ if (autoConfig) {
 }
 
 console.log('');
-console.log('  XDesk 远程控制台 v1.2.0');
+console.log('  XDesk 远程控制台 v' + VERSION);
 console.log('  面板地址: ' + url);
 console.log('  配置位置: ' + resolveWriteConfigPath(configPath));
 console.log('  ' + authMsg);

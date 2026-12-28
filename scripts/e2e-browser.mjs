@@ -155,7 +155,7 @@ function browserInitScript() {
     }
     if (u.includes('/api/remote/pull')) {
       window.__calls.push({ api: 'pull', body });
-      return Promise.resolve(new Response(JSON.stringify({ ok: true, type: 'answer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\n', gatewayIps: ['127.0.0.1'] }), { headers: { 'Content-Type': 'application/json' } }));
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, type: 'answer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\n', gatewayIp: '127.0.0.1' }), { headers: { 'Content-Type': 'application/json' } }));
     }
     if (u.includes('/api/remote/stop')) {
       window.__calls.push({ api: 'stop', body });
@@ -452,6 +452,42 @@ async function runRound(roundIdx, shared) {
         out.s4KeysWhileDrawer = s4.filter((x) => x.type === 'key').length;
         document.getElementById('btn-close-drawer').click();
 
+        // 6) IME composition ignored; punctuation maps to OEM VK codes (190, 189, 191)
+        window.__dcSent = [];
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', keyCode: 65, isComposing: true, bubbles: true, cancelable: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', key: 'Process', keyCode: 229, bubbles: true, cancelable: true }));
+        out.s6ImeCount = dec().filter((x) => x.type === 'key').length;
+        kd('Period', '.', 0, {}); ku('Period', '.', 0, {});
+        kd('Minus', '-', 0, {}); ku('Minus', '-', 0, {});
+        kd('Slash', '/', 0, {}); ku('Slash', '/', 0, {});
+        out.s6PunctDown = dec().filter((x) => x.type === 'key' && x.action === 1).map((x) => x.vk);
+
+        // 7) System hotkey menu: Alt+Tab emits [1,18],[1,9],[2,9],[2,18]
+        window.__dcSent = [];
+        document.getElementById('btn-hotkeys').click();
+        document.querySelector('#hotkeyMenu [data-hotkey="alt-tab"]').click();
+        out.s7HotkeySeq = dec().filter((x) => x.type === 'key').map((x) => [x.action, x.vk]);
+
+        // 8) Quick ASCII text sender: typing inside textarea does not leak; sending "Hi!" emits Shift+H, i, Shift+1
+        document.getElementById('btn-send-text').click();
+        window.__dcSent = [];
+        const ta = document.getElementById('textSendInput');
+        ta.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', key: 'z', keyCode: 90, bubbles: true, cancelable: true }));
+        out.s8LeakedWhileTyping = dec().filter((x) => x.type === 'key').length;
+        ta.value = 'Hi!';
+        document.getElementById('btn-send-text-go').click();
+        out.s8TextSeq = dec().filter((x) => x.type === 'key').map((x) => [x.action, x.vk]);
+
+        // 9) Auto-reconnect on pc.connectionState = 'failed' excludes failed gatewayIp
+        const pullsBefore = window.__calls.filter((c) => c.api === 'pull').length;
+        const activePc = window.__pcInstances[window.__pcInstances.length - 1];
+        activePc.connectionState = 'failed';
+        if (typeof activePc.onconnectionstatechange === 'function') activePc.onconnectionstatechange();
+        await sleep(1700);
+        const pullsAfter = window.__calls.filter((c) => c.api === 'pull');
+        out.s9RetryCount = pullsAfter.length - pullsBefore;
+        out.s9ExcludeIps = pullsAfter.length ? (pullsAfter[pullsAfter.length - 1].body.excludeGatewayIps || []) : [];
+
         // 5) Clean disconnect releases and closes
         kd('KeyD', 'd', 68, {});
         window.__dcSent = [];
@@ -466,6 +502,10 @@ async function runRound(roundIdx, shared) {
       assert(inputRes.s2Down === 1 && inputRes.s2Up === 1, 'B8-2 Ctrl+Esc 暂停自动释放按键、暂停中松键不残留', inputRes);
       assert(inputRes.s3KeyUp === 1 && inputRes.s3BtnUp === 1, 'B8-3 失焦自动释放按住的键与鼠标键', inputRes);
       assert(inputRes.s4KeysWhileDrawer === 0, 'B8-4 打开控制中心抽屉时本地按键不误发远端', inputRes);
+      assert(inputRes.s6ImeCount === 0 && JSON.stringify(inputRes.s6PunctDown) === JSON.stringify([190, 189, 191]), 'B8-6 IME 组合态忽略 + 标点 VK 映射修正', inputRes);
+      assert(JSON.stringify(inputRes.s7HotkeySeq) === JSON.stringify([[1, 18], [1, 9], [2, 9], [2, 18]]), 'B8-7 系统组合键菜单 Alt+Tab 按序按下并逆序释放', inputRes);
+      assert(inputRes.s8LeakedWhileTyping === 0 && JSON.stringify(inputRes.s8TextSeq) === JSON.stringify([[1, 16], [1, 72], [2, 72], [2, 16], [1, 73], [2, 73], [1, 16], [1, 49], [2, 49], [2, 16]]), 'B8-8 快捷文本发送无泄露且按键序列正确', inputRes);
+      assert(inputRes.s9RetryCount >= 1 && inputRes.s9ExcludeIps.includes('127.0.0.1'), 'B8-9 断线自动重连并排除失败网关节点', inputRes);
       assert(inputRes.s5KeyUpD === 1 && inputRes.s5Home, 'B8-5 断开按钮先发送释放包再关闭返回主页', inputRes);
       assert(bB.exceptions.length === 0, 'B9 全部交互与会话流程零未捕获 JS 异常', bB.exceptions);
     } finally {

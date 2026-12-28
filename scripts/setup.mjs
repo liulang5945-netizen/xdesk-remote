@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureConfigured, workbuddyConfigDir, pluginDataConfigPath } from '../server/autoconfig.mjs';
+import { VERSION } from '../server/version.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, '..');
@@ -20,7 +21,8 @@ const WB = workbuddyConfigDir();
 const MARKET_DIR = path.join(WB, 'plugins', 'marketplaces', 'workbuddy-plugins-local');
 const DEST = path.join(MARKET_DIR, 'xdesk-remote');
 
-const INCLUDE = ['.codebuddy-plugin', 'ai.workbuddy', 'mcp.json', 'server', 'web', 'skills', 'scripts', 'README.md', 'LICENSE'];
+const INCLUDE = ['.codebuddy-plugin', 'ai.workbuddy', 'mcp.json', 'package.json', 'server', 'web', 'skills', 'README.md', 'README_EN.md', 'LICENSE'];
+const RUNTIME_SCRIPTS = ['get_token.py', 'setup.mjs'];
 
 function copyDirFiltered(from, to) {
   fs.mkdirSync(to, { recursive: true });
@@ -46,6 +48,12 @@ if (path.resolve(DEST) !== SRC) {
     if (st.isDirectory()) copyDirFiltered(s, path.join(DEST, item));
     else fs.copyFileSync(s, path.join(DEST, item));
   }
+  const destScripts = path.join(DEST, 'scripts');
+  fs.mkdirSync(destScripts, { recursive: true });
+  for (const s of RUNTIME_SCRIPTS) {
+    const srcScript = path.join(SRC, 'scripts', s);
+    if (fs.existsSync(srcScript)) fs.copyFileSync(srcScript, path.join(destScripts, s));
+  }
   console.log('[1/3] 插件已安装到:', DEST);
 } else {
   console.log('[1/3] 当前已在目标插件目录，跳过复制。');
@@ -61,9 +69,9 @@ if (fs.existsSync(manifestFile)) {
 }
 if (!Array.isArray(manifest.plugins)) manifest.plugins = [];
 manifest.name = manifest.name || 'workbuddy-plugins-local';
-let meta = { description: 'PC-to-PC remote control plugin for WorkBuddy (xDesk protocol)', version: '1.2.0' };
+let meta = { description: 'PC-to-PC remote control plugin for WorkBuddy (xDesk protocol)', version: VERSION };
 try { meta = JSON.parse(fs.readFileSync(path.join(DEST, '.codebuddy-plugin', 'plugin.json'), 'utf8')); } catch { /* defaults */ }
-const entry = { name: 'xdesk-remote', source: './xdesk-remote', description: meta.description || manifest.description, version: meta.version || '1.2.0' };
+const entry = { name: 'xdesk-remote', source: './xdesk-remote', description: meta.description || manifest.description, version: meta.version || VERSION };
 const idx = manifest.plugins.findIndex((p) => p && (p.name === 'xdesk-remote' || p.source === './xdesk-remote'));
 if (idx >= 0) manifest.plugins[idx] = { ...manifest.plugins[idx], ...entry };
 else manifest.plugins.push(entry);

@@ -252,14 +252,46 @@ function cryptoRandomUuid() {
   return (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); });
 }
 
+export const GATEWAY_HOST = 'wbrtc.liveplay.myqcloud.com';
+export const FALLBACK_GATEWAY_IP = '223.95.57.197';
+
+function parseGatewayTarget(raw) {
+  const s = String(raw || '').trim();
+  const plain = s.startsWith('http://');
+  const stripped = plain
+    ? s.slice('http://'.length).replace(/\/+$/, '')
+    : (s.startsWith('https://') ? s.slice('https://'.length).replace(/\/+$/, '') : s.replace(/\/+$/, ''));
+  let host = stripped;
+  let port = plain ? 80 : 443;
+  if (stripped.startsWith('[')) {
+    const end = stripped.indexOf(']');
+    if (end > 0) {
+      host = stripped.slice(1, end);
+      const rest = stripped.slice(end + 1);
+      if (rest.startsWith(':')) port = Number(rest.slice(1)) || port;
+    }
+  } else {
+    const idx = stripped.lastIndexOf(':');
+    if (idx > 0 && stripped.indexOf(':') === idx) {
+      host = stripped.slice(0, idx);
+      port = Number(stripped.slice(idx + 1)) || port;
+    }
+  }
+  return { plain, host, port };
+}
+
 /**
  * POSTs the local WebRTC offer to the media gateway (standard HTTPS; the phone app
  * talks the same JSON API). Tries each gateway IP because the media edge returned in
  * the answer is per-gateway and only some edges are reachable from a given network.
  * Returns {errcode, errmsg, remotesdp:{type,sdp}, svrsig, gatewayIp}.
  */
-export async function gatewayPull({ signedStreamUrl, offerSdp, offerType = 'offer', gatewayIps, fetchImpl, playerParams }) {
-  const ips = (gatewayIps && gatewayIps.length ? gatewayIps : await defaultGatewayIps());
+export async function gatewayPull({ signedStreamUrl, offerSdp, offerType = 'offer', gatewayIps, excludeIps = [], fetchImpl, playerParams, rejectUnauthorized }) {
+  const allIps = (gatewayIps && gatewayIps.length ? gatewayIps : await defaultGatewayIps())
+    .map((x) => String(x).trim()).filter(Boolean);
+  const excluded = new Set((Array.isArray(excludeIps) ? excludeIps : []).map((x) => String(x).trim()).filter(Boolean));
+  const filtered = allIps.filter((ip) => !excluded.has(ip));
+  const ips = filtered.length ? filtered : allIps;
   const body = JSON.stringify({
     streamurl: signedStreamUrl,
     sessionid: randomSessionId(),
@@ -269,12 +301,18 @@ export async function gatewayPull({ signedStreamUrl, offerSdp, offerType = 'offe
   let lastErr = null;
   for (const ip of ips) {
     try {
-      const plain = ip.startsWith('http://');
-      const target = plain ? ip.slice('http://'.length).replace(/\/$/, '') : ip;
+      const { plain, host, port } = parseGatewayTarget(ip);
       const res = await rawHttpsPost({
-        host: target.split(':')[0], port: target.includes(':') ? Number(target.split(':')[1]) : (plain ? 80 : 443),
-        servername: plain ? undefined : target.split(':')[0], hostHeader: 'wbrtc.liveplay.myqcloud.com',
-        path: '/webrtc.liveplay.myqcloud.com/webrtc/v1/pullstream', body, timeoutMs: 15000, fetchImpl, tls: !plain
+        host,
+        port,
+        servername: plain ? undefined : GATEWAY_HOST,
+        hostHeader: GATEWAY_HOST,
+        path: '/webrtc.liveplay.myqcloud.com/webrtc/v1/pullstream',
+        body,
+        timeoutMs: 15000,
+        fetchImpl,
+        tls: !plain,
+        rejectUnauthorized
       });
       if (typeof res === 'string') {
         let j = null;
@@ -295,14 +333,17 @@ export async function gatewayPull({ signedStreamUrl, offerSdp, offerType = 'offe
   throw lastErr || new Error('gateway pull failed');
 }
 
-async function defaultGatewayIps() {
+export async function defaultGatewayIps() {
+  const out = [];
   try {
     const dns = await import('node:dns');
-    const r = await dns.promises.lookup('wbrtc.liveplay.myqcloud.com', { all: true });
-    return r.map((x) => x.address);
-  } catch {
-    return ['223.95.57.197'];
-  }
+    const r = await dns.promises.lookup(GATEWAY_HOST, { all: true, family: 4 });
+    for (const x of r) {
+      if (x && x.address && !out.includes(x.address)) out.push(x.address);
+    }
+  } catch { /* fall through to fallback */ }
+  if (!out.includes(FALLBACK_GATEWAY_IP)) out.push(FALLBACK_GATEWAY_IP);
+  return out;
 }
 
 function randomSessionId() {
@@ -318,18 +359,28 @@ function splitHttp(txt) {
 }
 
 /** Minimal HTTP/1.1 POST (TLS by default) to a literal host with a custom SNI. Returns parsed JSON or raw text. */
-export async function rawHttpsPost({ host, servername, hostHeader, path, body, timeoutMs = 15000, fetchImpl, tls = true, port }) {
+export async function rawHttpsPost({ host, servername, hostHeader, path, body, timeoutMs = 15000, fetchImpl, tls = true, port, rejectUnauthorized }) {
   const https = await import('node:https');
   const http = await import('node:http');
   const mod = tls ? https : http;
+  const verifyTls = rejectUnauthorized !== undefined
+    ? Boolean(rejectUnauthorized)
+    : (process.env.XDESK_INSECURE_GATEWAY_TLS !== '1');
   return await new Promise((resolve, reject) => {
     const data = Buffer.from(body);
-    const req = mod.request({
-      host, servername: tls ? (servername || host) : undefined, port: port || (tls ? 443 : 80), method: 'POST', path,
+    const reqOpts = {
+      host,
+      port: port || (tls ? 443 : 80),
+      method: 'POST',
+      path,
       headers: { Host: hostHeader || host, 'Content-Type': 'application/json', 'Content-Length': data.length, Connection: 'close' },
-      timeout: timeoutMs,
-      rejectUnauthorized: false
-    }, (res) => {
+      timeout: timeoutMs
+    };
+    if (tls) {
+      reqOpts.servername = servername || GATEWAY_HOST;
+      reqOpts.rejectUnauthorized = verifyTls;
+    }
+    const req = mod.request(reqOpts, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));

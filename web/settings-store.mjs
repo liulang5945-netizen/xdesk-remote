@@ -11,7 +11,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   fit: 'contain',
   zoom: 100,
   hudEnabled: true,
-  lastDeviceId: ''
+  lastDeviceId: '',
+  keyRepeat: false,
+  autoReconnect: true
 });
 
 export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
@@ -32,5 +34,7 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
   if (typeof src.lastDeviceId === 'string' && /^[a-zA-Z0-9-]{0,64}$/.test(src.lastDeviceId)) {
     out.lastDeviceId = src.lastDeviceId;
   }
+  if (typeof src.keyRepeat === 'boolean') out.keyRepeat = src.keyRepeat;
+  if (typeof src.autoReconnect === 'boolean') out.autoReconnect = src.autoReconnect;
   return out;
 }

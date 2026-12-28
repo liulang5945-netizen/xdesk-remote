@@ -1,23 +1,40 @@
 // Tracks keyboard keys and mouse buttons pressed on the remote host so releases are
 // always delivered and never latched. Pure ES module: usable in browser and Node tests.
 
+export const MODIFIER_VKS = new Set([16, 17, 18, 20, 91, 92, 144, 145]);
+
 export class InputTracker {
-  constructor() {
+  constructor({ allowKeyRepeat = false } = {}) {
+    this.allowKeyRepeat = Boolean(allowKeyRepeat);
     this.keys = new Map();     // code -> { virtualKey, location }
     this.buttons = new Map();  // buttonId -> { x, y }
     this.lastPos = { x: 0, y: 0 };
+  }
+
+  setAllowKeyRepeat(on) {
+    this.allowKeyRepeat = Boolean(on);
   }
 
   setPos(x, y) {
     if (Number.isFinite(x) && Number.isFinite(y)) this.lastPos = { x, y };
   }
 
-  /** Returns a KEY_DOWN body to send, or null if the key is already held (suppress OS key-repeat storms). */
+  /**
+   * Returns a KEY_DOWN body to send, or null if suppressed.
+   * When allowKeyRepeat is true, non-modifier keys already held may emit repeat:1
+   * while keeping a single entry in `keys` so keyUp/releaseAll sends exactly one KEY_UP.
+   */
   keyDown(code, virtualKey, location, repeat = false) {
-    if (this.keys.has(code)) return null;
-    if (repeat) return null; // key already down or missed keyup; avoid duplicate press
     if (virtualKey == null || !Number.isFinite(Number(virtualKey))) return null;
-    const key = { virtualKey: Number(virtualKey), location: Number(location || 0) };
+    const vk = Number(virtualKey);
+    const loc = Number(location || 0);
+    if (this.keys.has(code) || repeat) {
+      if (this.allowKeyRepeat && repeat && this.keys.has(code) && !MODIFIER_VKS.has(vk)) {
+        return { keyboardMsg: { action: 1, virtualKey: vk, location: loc, repeat: 1 } };
+      }
+      return null;
+    }
+    const key = { virtualKey: vk, location: loc };
     this.keys.set(code, key);
     return { keyboardMsg: { action: 1, ...key } }; // KeyAction.KEY_DOWN = 1
   }

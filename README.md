@@ -36,13 +36,20 @@
   - 自动读取本机 WorkBuddy 桌面端设备身份（`device-report`）并从已登录桌面端提取账号令牌（JWT）。
   - **JWT 过期预检 + 接口返回 401 自动重提并重试一次**，令牌过期无感续期。
   - 令牌只保存在本机配置文件（自动加 `0600` 权限），**永不返回给浏览器页面、永不写入项目仓库目录**。
+  - 媒体网关留空时**自动 DNS 解析** `wbrtc.liveplay.myqcloud.com` 全部 IPv4 边缘节点，并以默认节点兜底；同时校验 `wbrtc.liveplay.myqcloud.com` 的 TLS SNI 证书。
   - 非 Windows 平台（或希望手动指定）可在面板「控制中心 → 设置」里一键粘贴 token 或配置网关 IP。
-- **画质可调**：`流畅 720p30` / `均衡 1080p30` / `高清 1080p60` / `原画 2K60` 四档预设，分辨率与帧率直接写入 `urlsign` 签名拉流参数（服务端真实下发）；支持码率上限（SDP `b=AS`）与弱网快捷模式。会话中切换画质可一键重连生效。
+- **画质可调**：`流畅 720p30` / `均衡 1080p30` / `高清 1080p60` / `原画 2K60` 四档预设，分辨率与帧率直接写入 `urlsign` 签名拉流参数（服务端真实下发）；支持码率上限（SDP `b=AS`）与弱网快捷模式（自动持久化）。会话中切换画质可一键重连生效。
 - **实时延迟与链路指标**：每秒 `getStats()` 采集 **RTT**、**链路延迟估算**、FPS、实时码率、实际分辨率、抖动、丢包率，悬浮窗与顶部胶囊同步显示。
 - **全屏与缩放自由**：
   - 原生 Fullscreen API 不可用时（如内置预览 iframe 拦截 `requestFullscreen`）自动降级为沉浸全屏。
-  - 支持 50%–200% 缩放、适应窗口 / 铺满裁切 / 原始像素三种适配、`Ctrl+滚轮` 缩放、鼠标中键拖拽平移。
-  - 鼠标坐标按**实际渲染画面矩形**换算，消除黑边偏移。
+  - 支持「沉浸无栏」模式（隐藏 HUD 与提示条，鼠标移至顶部边缘唤出工具栏）。
+  - 支持 50%–200% 缩放、适应窗口 / 铺满裁切 / 原始像素三种适配、`Ctrl+滚轮` 缩放（自动持久化）、鼠标中键拖拽平移。
+  - 鼠标坐标按**实际渲染画面矩形**换算，消除黑边偏移，支持侧键（X1/X2）映射。
+- **远控效率与稳定性增强（v1.3.0）**：
+  - **系统组合键菜单**：顶部胶囊一键发送 `Win`、`Win+D`、`Alt+Tab`、`Ctrl+Shift+Esc`、`Win+R`、`Win+L`、`Alt+F4`、`PrintScreen`。
+  - **快捷文本发送**：一键发送 ASCII 文本或命令到远端（自动跳过非 ASCII 并提示）。
+  - **断线自动切换边缘节点重连**：媒体通道失败或持续中断时自动排除失败网关 IP 并重试（最多 2 次），也提供「立即重试」按钮。
+  - **IME 与按键优化**：自动忽略中文输入法组合态（`isComposing` / `229`），修复标点 VK 映射；支持按需开启非修饰键长按连发（`Backspace` / 方向键等）。
 - **防窥开关与声音开关**：支持发送 `controlSettingsMsg.privacyScreenEnabled`（防窥效果取决于被控端版本支持）以及远端声音开关。
 - **三种运行形态**：
   1. **WorkBuddy 本地插件**（MCP 连接器 `xdesk` + 技能 `pc-remote`），助手可直接调 `xdesk_open_panel`。
@@ -123,7 +130,7 @@ npm start
 |---|---|
 | `no ready streamer` / `CONV_SYNC_4092` | 目标机被控组件未就绪。到目标电脑 WorkBuddy 桌面端「设置 → 设备连接」**关闭再开启**一次「允许远程连接」，不要高频重试。 |
 | `pull URL parameter not owned` / `CONV_SYNC_4031` | 拉流签名 `deviceid` 不等于 `alloc` 的 `peerDeviceId`。本工具已自动取本机设备身份，**不要在设置里乱填 `defaultPeerDeviceId` 覆盖项**。 |
-| 画面黑屏或 WebRTC `failed` | 当前网络出口到默认媒体边缘节点不可达。到「控制中心 → 设置 → 媒体网关 IP」填入可达边缘节点 IP（多个用英文逗号分隔），保存后重连。 |
+| 画面黑屏或 WebRTC `failed` | 当前网络出口到默认媒体边缘节点不可达。默认已开启 DNS 自动选路与断线自动切换边缘节点重连；如仍失败，到「控制中心 → 设置 → 媒体网关 IP」填入可达边缘节点 IP（多个用英文逗号分隔），保存后重连。 |
 | 自动提取令牌失败 | 1) 确认本机 WorkBuddy 桌面端**已打开并登录**；2) 确认 `python --version` 可用（自动提取依赖 Python 3，零第三方库）；3) 使用「设置 → 手动粘贴 Token」。 |
 | 黑屏、`0 fps` 但码率有值 | 拉流编码必须是浏览器可解的 H.264。本工具默认 `codec=1`（H.264）；若误改为 `codec=2` 会拉到非 H.264 流导致浏览器无法解码。 |
 | `原画 2K60` 卡顿 | 对目标机编码性能和上行带宽要求高。切到「高清 1080p60」并把码率上限设为 15 Mbps，或弱网用 720p30 + 4 Mbps。 |
@@ -149,15 +156,24 @@ xdesk-remote/
 ├── .codebuddy-plugin/plugin.json   # WorkBuddy 插件清单（Agent Plugins 1.0.0 + ai.workbuddy 扩展）
 ├── mcp.json                        # 本地 stdio MCP 服务声明（node server/mcp.mjs）
 ├── server/
+│   ├── version.mjs                 # 统一版本号来源（读取 package.json）
 │   ├── protocol.mjs                # windows_input.InputMessage 编解码（Node / 浏览器同构）
-│   ├── session.mjs                 # remotedesk 云端会话客户端 + 网关 SDP 交换 + 401 自动刷新
-│   ├── autoconfig.mjs              # 零配置令牌提取、缓存、过期检测与脱敏状态
-│   ├── panel.mjs                   # 仅监听 127.0.0.1 的本地 HTTP 面板服务
-│   ├── mcp.mjs                     # MCP stdio 服务（6 个 xdesk_* 工具）
+│   ├── session.mjs                 # remotedesk 云端会话客户端 + DNS 选路/TLS 校验 + 401 自动刷新
+│   ├── autoconfig.mjs              # 异步零配置令牌提取、按路径隔离的冷却锁与脱敏状态
+│   ├── panel.mjs                   # 仅监听 127.0.0.1 的本地 HTTP 面板服务（含 CSRF/Host/Origin 防护）
+│   ├── mcp.mjs                     # MCP stdio 服务（6 个 xdesk_* 工具，含路径校验与优雅退出）
 │   └── standalone.mjs              # 独立面板启动器
-├── web/index.html                  # 全部前端（零构建、零外部 CDN 资源）
+├── web/
+│   ├── index.html                  # 页面骨架（零构建、零外部 CDN 资源）
+│   ├── styles.css                  # 界面与悬浮胶囊样式
+│   ├── app.mjs                     # 主界面状态、自动重连、组合键与快捷文本交互
+│   ├── input.mjs                   # VK/IME/坐标换算/组合键/ASCII 文本编码（同构纯函数）
+│   ├── input-tracker.mjs           # 防粘键跟踪器（支持可选非修饰键连发）
+│   ├── settings-store.mjs          # 持久化用户设置校验
+│   ├── webrtc.mjs                  # SDP 码率上限与 getStats 指标计算
+│   └── demo.mjs                    # 免账号演示模式合成桌面与数据
 ├── scripts/
-│   ├── get_token.py                # Windows 只读提取桌面端身份与 JWT（支持 --json）
+│   ├── get_token.py                # Windows 只读提取桌面端身份与 JWT（双阶段私有堆扫描 + 分块重叠）
 │   ├── setup.mjs                   # 一键安装到本地插件市场 + 自动配令牌
 │   └── pack.mjs                    # 零依赖 ZIP 打包 + 通用密钥泄漏自检
 ├── skills/pc-remote/SKILL.md       # 插件配套技能说明
@@ -179,9 +195,10 @@ xdesk-remote/
 
 ## 安全与隐私设计
 
-- 面板 HTTP 服务只绑定 `127.0.0.1`，不暴露局域网端口。
-- 令牌只通过 `Authorization: Bearer` 请求头在后端使用，**API 响应绝不序列化原始 token 或完整签名流 URL**（`/api/status` 只返回 `signed: true/false`）。
-- 自动提取脚本对本机桌面端进程只调用 `OpenProcess(PROCESS_VM_READ)` 读取内存匹配当前账号 JWT，**不修改任何进程状态**；`defaultPeerDeviceId` 默认等于本机身份，不伪装其他设备。
+- 面板 HTTP 服务只绑定 `127.0.0.1`，并强制校验环回 `Host`、`Origin`、`Sec-Fetch-Site` 与 `POST Content-Type: application/json`，拦截跨站 CSRF 与 `no-cors` 简单请求；`apiBase` 默认仅允许 `codebuddy.cn` / `workbuddy.ai` / `myqcloud.com`（或本地联调地址，自定义域名需显式设 `XDESK_ALLOW_CUSTOM_API_BASE=1`）。
+- 令牌只通过 `Authorization: Bearer` 请求头在后端使用，**API 响应绝不序列化原始 token、完整签名流 URL（`signedStreamUrl`）或 `pushToken`**（`/api/status` 与 `/api/remote/prepare` 只返回 `signed: true/false`）。
+- 媒体网关直连边缘 IP 时仍以 `wbrtc.liveplay.myqcloud.com` 作为 TLS SNI，**默认开启证书校验**（仅在排障时允许设 `XDESK_INSECURE_GATEWAY_TLS=1`）。
+- 自动提取脚本对本机桌面端进程只调用 `OpenProcess(PROCESS_VM_READ)` 读取内存匹配当前账号 JWT（优先扫描私有读写堆，跨块 4KB 重叠防截断），**不修改任何进程状态**；`defaultPeerDeviceId` 默认等于本机身份，不伪装其他设备。
 - 仓库与 Release 包默认排除 `config.json`、`.env*`；CI 每次提交自动执行通用密钥正则扫描（JWT / GitHub token / 私钥块）。
 - 请在 **Windows PowerShell** 以外的脚本环境下也勿将令牌写进命令历史；优先使用面板「设置」粘贴或环境变量。
 

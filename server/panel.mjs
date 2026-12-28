@@ -11,24 +11,112 @@ import {
   readLocalDeviceIdentity, extractTokenFromDesktop, resolveWriteConfigPath
 } from './autoconfig.mjs';
 import { normalizeSettings } from '../web/settings-store.mjs';
+import { VERSION } from './version.mjs';
 
 export { readLocalDeviceIdentity } from './autoconfig.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = '1.2.1';
 export const UI_TITLE = 'XDesk 远程控制台';
-const DEFAULT_GATEWAY_IPS = ['223.95.57.197'];
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const ALLOWED_API_HOST_RE = /^(?:[a-z0-9-]+\.)*(?:codebuddy\.cn|workbuddy\.ai|myqcloud\.com)$/i;
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 
 function json(res, status, obj) {
+  if (res.headersSent) { try { res.end(); } catch {} return; }
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
 }
 function readBody(req) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let b = '';
-    req.on('data', (c) => { b += c; if (b.length > 2_000_000) req.destroy(); });
-    req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch { resolve({}); } });
+    let settled = false;
+    const fail = (statusCode, message) => {
+      if (settled) return;
+      settled = true;
+      reject(Object.assign(new Error(message), { statusCode }));
+    };
+    req.on('data', (c) => {
+      if (settled) return;
+      b += c;
+      if (b.length > 2_000_000) {
+        fail(413, 'request body too large');
+        req.destroy();
+      }
+    });
+    req.on('aborted', () => fail(400, 'request aborted'));
+    req.on('error', (err) => fail(400, err && err.message || 'request error'));
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      if (!b.trim()) return resolve({});
+      try { resolve(JSON.parse(b)); }
+      catch { reject(Object.assign(new Error('invalid JSON body'), { statusCode: 400 })); }
+    });
   });
+}
+
+function validateApiBase(raw) {
+  const b = String(raw || '').trim().replace(/\/+$/, '');
+  let u;
+  try { u = new URL(b); } catch { return { ok: false, error: 'apiBase 不是合法 URL' }; }
+  if (u.protocol === 'https:') {
+    if (process.env.XDESK_ALLOW_CUSTOM_API_BASE === '1' || ALLOWED_API_HOST_RE.test(u.hostname)) {
+      const cleanPath = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+      return { ok: true, value: u.origin + cleanPath };
+    }
+    return { ok: false, error: 'apiBase 仅允许 codebuddy.cn / workbuddy.ai / myqcloud.com 的 https 地址（自定义域名请设 XDESK_ALLOW_CUSTOM_API_BASE=1）' };
+  }
+  if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+    const cleanPath = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+    return { ok: true, value: u.origin + cleanPath };
+  }
+  return { ok: false, error: 'apiBase 必须使用 https://（本地联调可用 http://127.0.0.1 或 http://localhost）' };
+}
+
+function publicSession(s, targetName) {
+  if (!s) return null;
+  return {
+    connId: s.connId,
+    deviceId: s.deviceId,
+    peerDeviceId: s.peerDeviceId,
+    userId: s.userId,
+    userName: s.userName,
+    deviceName: s.deviceName,
+    quality: s.quality,
+    targetName: targetName ?? s.targetName ?? null,
+    signed: !!s.signedStreamUrl
+  };
+}
+
+function checkRequestSecurity(req, url) {
+  const host = String(req.headers.host || '').trim();
+  if (!host || !LOOPBACK_HOST_RE.test(host)) {
+    return { status: 403, error: 'invalid host header' };
+  }
+  if (req.method === 'OPTIONS') {
+    return { status: 403, error: 'cors not allowed' };
+  }
+  if (req.headers.origin) {
+    const expected = ('http://' + host).toLowerCase();
+    if (String(req.headers.origin).toLowerCase() !== expected) {
+      return { status: 403, error: 'cross-origin request blocked' };
+    }
+  }
+  if (req.headers['sec-fetch-site']) {
+    const sfs = String(req.headers['sec-fetch-site']).toLowerCase();
+    if (MUTATING_METHODS.has(req.method)) {
+      if (sfs !== 'same-origin') return { status: 403, error: 'cross-site request blocked' };
+    } else if (url.pathname.startsWith('/api/') && sfs !== 'same-origin' && sfs !== 'none') {
+      return { status: 403, error: 'cross-site api request blocked' };
+    }
+  }
+  if (req.method === 'POST') {
+    const ct = String(req.headers['content-type'] || '').trim().toLowerCase();
+    if (!ct.startsWith('application/json')) {
+      return { status: 415, error: 'Content-Type must be application/json' };
+    }
+  }
+  return null;
 }
 
 export function createPanel({ configPath, token, autoConfig = false, extractor = extractTokenFromDesktop } = {}) {
@@ -64,14 +152,24 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
   const srv = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
+      const secErr = checkRequestSecurity(req, url);
+      if (secErr) return json(res, secErr.status, { error: secErr.error });
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(fs.readFileSync(path.join(HERE, '..', 'web', 'index.html')));
       }
+      if (req.method === 'GET' && url.pathname === '/styles.css') {
+        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(fs.readFileSync(path.join(HERE, '..', 'web', 'styles.css')));
+      }
       const moduleMap = {
         '/protocol.mjs': path.join(HERE, 'protocol.mjs'),
         '/input-tracker.mjs': path.join(HERE, '..', 'web', 'input-tracker.mjs'),
-        '/settings-store.mjs': path.join(HERE, '..', 'web', 'settings-store.mjs')
+        '/settings-store.mjs': path.join(HERE, '..', 'web', 'settings-store.mjs'),
+        '/input.mjs': path.join(HERE, '..', 'web', 'input.mjs'),
+        '/webrtc.mjs': path.join(HERE, '..', 'web', 'webrtc.mjs'),
+        '/demo.mjs': path.join(HERE, '..', 'web', 'demo.mjs'),
+        '/app.mjs': path.join(HERE, '..', 'web', 'app.mjs')
       };
       if (req.method === 'GET' && moduleMap[url.pathname]) {
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -81,12 +179,7 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
         if (autoConfig) await ensureConfigured({ explicitPath: configPath, extractor });
         const pub = publicStatus(configPath);
         const { tok } = await client();
-        const sess = state.session
-          ? {
-              connId: state.session.connId, deviceId: state.session.deviceId, peerDeviceId: state.session.peerDeviceId,
-              quality: state.session.quality, targetName: state.targetName, signed: !!state.session.signedStreamUrl
-            }
-          : null;
+        const sess = publicSession(state.session, state.targetName);
         return json(res, 200, {
           version: VERSION,
           hasToken: !!tok,
@@ -141,11 +234,9 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
           patch.token = body.token.trim().replace(/^Bearer\s+/i, '');
         }
         if (typeof body.apiBase === 'string' && body.apiBase.trim()) {
-          const b = body.apiBase.trim().replace(/\/$/, '');
-          if (!/^https:\/\//i.test(b) && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(b)) {
-            return json(res, 200, { ok: false, error: 'apiBase 必须使用 https://（本地联调可用 http://127.0.0.1）' });
-          }
-          patch.apiBase = b;
+          const check = validateApiBase(body.apiBase);
+          if (!check.ok) return json(res, 200, { ok: false, error: check.error });
+          patch.apiBase = check.value;
         }
         if (body.gatewayIps !== undefined) {
           if (!Array.isArray(body.gatewayIps) || body.gatewayIps.length > 16 || !body.gatewayIps.every((x) => typeof x === 'string' && (x.trim() === '' || /^[a-zA-Z0-9.:-]{3,64}$/.test(x.trim())))) {
@@ -191,7 +282,11 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
           state.session = s;
           state.lastPeer = String(peerDeviceId);
           state.targetName = body.targetName || body.deviceId;
-          return json(res, 200, { ok: true, session: s, gatewayIps: Array.isArray(cfg.gatewayIps) && cfg.gatewayIps.length ? cfg.gatewayIps : DEFAULT_GATEWAY_IPS });
+          return json(res, 200, {
+            ok: true,
+            session: publicSession(s, state.targetName),
+            gatewayIps: Array.isArray(cfg.gatewayIps) ? cfg.gatewayIps : []
+          });
         } catch (e) { console.error('[panel] prepare failed:', e.message); return json(res, 200, { error: e.message }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/remote/pull') {
@@ -202,8 +297,19 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
         const sess = state.session;
         if (!sess || !sess.signedStreamUrl) return json(res, 200, { error: '请先建立会话（缺少 signedStreamUrl）' });
         try {
-          const ips = (Array.isArray(cfg.gatewayIps) && cfg.gatewayIps.length) ? cfg.gatewayIps : (Array.isArray(body.gatewayIps) && body.gatewayIps.length ? body.gatewayIps : DEFAULT_GATEWAY_IPS);
-          const ans = await gatewayPull({ signedStreamUrl: sess.signedStreamUrl, offerSdp: String(body.offerSdp), offerType: body.offerType || 'offer', gatewayIps: ips });
+          const ips = (Array.isArray(cfg.gatewayIps) && cfg.gatewayIps.length)
+            ? cfg.gatewayIps
+            : (Array.isArray(body.gatewayIps) && body.gatewayIps.length ? body.gatewayIps : undefined);
+          const excludeIps = Array.isArray(body.excludeGatewayIps)
+            ? body.excludeGatewayIps.map(String).filter(Boolean)
+            : [];
+          const ans = await gatewayPull({
+            signedStreamUrl: sess.signedStreamUrl,
+            offerSdp: String(body.offerSdp),
+            offerType: body.offerType || 'offer',
+            gatewayIps: ips,
+            excludeIps
+          });
           if (ans.errcode !== 0) { console.error('[panel] pullstream errcode=' + ans.errcode + ' ' + (ans.errmsg || '')); return json(res, 200, { error: 'pullstream errcode=' + ans.errcode + ' ' + (ans.errmsg || '') }); }
           api.start({ connId: sess.connId }).catch(() => {});
           state.mediaAnswer = ans;
@@ -243,7 +349,16 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
           if (!pt) pt = (await api.pushToken(String(body.deviceId))).token;
           const s = await api.alloc({ deviceId: String(body.deviceId), peerDeviceId: String(body.peerDeviceId), pushToken: pt });
           state.session = s;
-          return json(res, 200, { ok: true, session: s });
+          return json(res, 200, {
+            ok: true,
+            session: {
+              connId: s.connId,
+              sessionId: s.sessionId,
+              deviceId: s.deviceId,
+              peerDeviceId: s.peerDeviceId,
+              channelId: s.channelId
+            }
+          });
         } catch (e) { return json(res, 200, { error: e.message }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/input') {
@@ -283,16 +398,34 @@ export function createPanel({ configPath, token, autoConfig = false, extractor =
           else if (act === 'stop') out = await api.stop(state.session || body.session || {});
           else return json(res, 400, { error: 'action must be start|urlsign|stop' });
           state.session = { ...state.session, ...out };
-          return json(res, 200, { ok: true, result: out });
+          const safeResult = {
+            connId: out.connId,
+            sessionId: out.sessionId,
+            signed: !!out.signedStreamUrl,
+            ...(act === 'stop' ? { ok: out.ok !== false, ...(out.error ? { error: out.error } : {}) } : {})
+          };
+          return json(res, 200, { ok: true, result: safeResult });
         } catch (e) { return json(res, 200, { error: e.message }); }
       }
       json(res, 404, { error: 'not found' });
-    } catch (e) { json(res, 500, { error: String(e && e.message || e) }); }
+    } catch (e) {
+      const code = (e && Number.isInteger(e.statusCode) && e.statusCode >= 400 && e.statusCode < 600) ? e.statusCode : 500;
+      json(res, code, { error: String(e && e.message || e) });
+    }
   });
   return {
     srv,
     listen(port = 0) {
-      return new Promise((resolve) => srv.listen(port || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}/`, port: srv.address().port })));
+      return new Promise((resolve, reject) => {
+        const onError = (err) => { srv.off('listening', onListen); reject(err); };
+        const onListen = () => {
+          srv.off('error', onError);
+          resolve({ url: `http://127.0.0.1:${srv.address().port}/`, port: srv.address().port });
+        };
+        srv.once('error', onError);
+        srv.once('listening', onListen);
+        srv.listen(port || 0, '127.0.0.1');
+      });
     },
     close() {
       try { srv.closeAllConnections && srv.closeAllConnections(); } catch {}

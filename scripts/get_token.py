@@ -57,15 +57,22 @@ if os.name == 'nt':
 
     class MBI(ctypes.Structure):
         _fields_ = [
-            ('BaseAddress', ctypes.c_ulonglong), ('AllocationBase', ctypes.c_ulonglong),
+            ('BaseAddress', ctypes.c_size_t), ('AllocationBase', ctypes.c_size_t),
             ('AllocationProtect', wt.DWORD), ('PartitionId', wt.WORD),
-            ('RegionSize', ctypes.c_ulonglong), ('State', wt.DWORD),
+            ('RegionSize', ctypes.c_size_t), ('State', wt.DWORD),
             ('Protect', wt.DWORD), ('Type', wt.DWORD),
         ]
 
     PROCESS_QUERY_INFORMATION = 0x0400
     PROCESS_VM_READ = 0x0010
+    MEM_COMMIT = 0x1000
+    MEM_PRIVATE = 0x20000
+    PAGE_GUARD = 0x100
+    PROT_RW = {0x04, 0x08, 0x40, 0x80}
     PROT_READABLE = {0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80}
+    MAX_ADDR = 0x7FFFFFFFFFFF if ctypes.sizeof(ctypes.c_void_p) == 8 else 0x7FFFFFFF
+
+OVERLAP = 4096
 
 
 def read_device_report():
@@ -104,7 +111,33 @@ def find_workbuddy_pids():
     return pids
 
 
-def scan_tokens(pid):
+def scan_region_chunks(read_chunk_fn, size, chunk_size=1 << 21, overlap=OVERLAP):
+    """Scan a memory region in chunks with overlap so JWTs crossing chunk boundaries are found."""
+    if size <= 0:
+        return
+    off = 0
+    tail = b''
+    seen = set()
+    while off < size:
+        n = min(chunk_size, size - off)
+        data = read_chunk_fn(off, n)
+        if data:
+            blob = tail + data
+            is_last = (off + n >= size)
+            for m in JWT.finditer(blob):
+                if not is_last and m.end() == len(blob):
+                    continue
+                tok = m.group().decode('latin1')
+                if tok not in seen:
+                    seen.add(tok)
+                    yield tok
+            tail = blob[-overlap:] if overlap > 0 else b''
+        else:
+            tail = b''
+        off += n
+
+
+def scan_tokens(pid, private_only=True):
     if os.name != 'nt':
         return
     h = k32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
@@ -113,36 +146,36 @@ def scan_tokens(pid):
     try:
         addr = 0
         mbi = MBI()
-        buf = ctypes.create_string_buffer(1 << 21)
-        while addr < 0x7FFFFFFFFFFF:
+        chunk_size = 1 << 21
+        buf = ctypes.create_string_buffer(chunk_size)
+        while addr < MAX_ADDR:
             if not k32.VirtualQueryEx(h, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
                 break
             base, size = mbi.BaseAddress, mbi.RegionSize
-            if mbi.State == 0x1000 and (mbi.Protect & 0xFF) in PROT_READABLE and not (mbi.Protect & 0x100) and size <= (1 << 30):
-                off = 0
-                while off < size:
-                    n = min(1 << 21, size - off)
+            if size == 0:
+                break
+            prot = mbi.Protect & 0xFF
+            readable = (mbi.State == MEM_COMMIT) and not (mbi.Protect & PAGE_GUARD) and (size <= (1 << 30))
+            if readable and private_only:
+                readable = (mbi.Type == MEM_PRIVATE) and (prot in PROT_RW)
+            elif readable:
+                readable = prot in PROT_READABLE
+            if readable:
+                def _read(off, n, _base=base):
                     got = ctypes.c_size_t(0)
-                    if k32.ReadProcessMemory(h, ctypes.c_void_p(base + off), buf, n, ctypes.byref(got)) and got.value:
-                        for m in JWT.finditer(buf.raw[:got.value]):
-                            yield m.group().decode('latin1')
-                    off += n
-            addr = base + size
+                    if k32.ReadProcessMemory(h, ctypes.c_void_p(_base + off), buf, n, ctypes.byref(got)) and got.value:
+                        return buf.raw[:got.value]
+                    return b''
+                yield from scan_region_chunks(_read, size, chunk_size=chunk_size, overlap=OVERLAP)
+            next_addr = base + size
+            if next_addr <= addr:
+                break
+            addr = next_addr
     finally:
         k32.CloseHandle(h)
 
 
-def pick_token(user_id):
-    """Prefer account JWTs (payload.sub == userId from device-report), longest first, not expired."""
-    now = int(time.time())
-    cands = set()
-    env_tok = os.environ.get('XDESK_TOKEN', '').strip()
-    if env_tok:
-        cands.add(env_tok)
-    for pid in find_workbuddy_pids():
-        for t in scan_tokens(pid):
-            if len(t) >= MIN_LEN:
-                cands.add(t)
+def _select_best_token(cands, user_id, now):
     scored = []
     for t in cands:
         p = jwt_payload(t)
@@ -152,6 +185,32 @@ def pick_token(user_id):
         scored.append((1 if match else 0, len(t), t))
     scored.sort(key=lambda x: (x[0], x[1]))
     return scored[-1][2] if scored and scored[-1][0] == 1 else None
+
+
+def pick_token(user_id):
+    """Prefer account JWTs (payload.sub == userId from device-report), longest first, not expired.
+
+    Uses a fast two-pass scan: private read-write heap regions first, then all readable committed
+    regions as fallback if nothing matched.
+    """
+    now = int(time.time())
+    cands = set()
+    env_tok = os.environ.get('XDESK_TOKEN', '').strip()
+    if env_tok:
+        cands.add(env_tok)
+    pids = find_workbuddy_pids()
+    for pid in pids:
+        for t in scan_tokens(pid, private_only=True):
+            if len(t) >= MIN_LEN:
+                cands.add(t)
+    best = _select_best_token(cands, user_id, now)
+    if best:
+        return best
+    for pid in pids:
+        for t in scan_tokens(pid, private_only=False):
+            if len(t) >= MIN_LEN:
+                cands.add(t)
+    return _select_best_token(cands, user_id, now)
 
 
 def build_result():

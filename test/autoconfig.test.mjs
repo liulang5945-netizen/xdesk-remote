@@ -81,3 +81,35 @@ test('RemoteDeskSession refreshes token on HTTP 401 once and retries request', a
     assert.deepEqual(authSeen, ['Bearer stale-token', 'Bearer fresh-token']);
   } finally { srv.close(); }
 });
+
+test('ensureConfigured supports async extractor and isolates cooldown state per config path', async () => {
+  const { ensureConfigured } = await import('../server/autoconfig.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdesk-iso-'));
+  const cfgA = path.join(dir, 'a', 'config.json');
+  const cfgB = path.join(dir, 'b', 'config.json');
+  let callsA = 0, callsB = 0;
+  try {
+    const rA = await ensureConfigured({
+      explicitPath: cfgA,
+      minIntervalMs: 60000,
+      extractor: async () => { callsA++; throw new Error('A failed'); }
+    });
+    assert.equal(rA.ok, false);
+    assert.equal(callsA, 1);
+
+    const rB = await ensureConfigured({
+      explicitPath: cfgB,
+      minIntervalMs: 60000,
+      extractor: async () => {
+        callsB++;
+        await new Promise((r) => setTimeout(r, 10));
+        return { token: makeJwt(3600), deviceId: 'dev-b', account: 'bob' };
+      }
+    });
+    assert.equal(rB.ok, true);
+    assert.equal(callsB, 1);
+    assert.ok(fs.existsSync(cfgB));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
