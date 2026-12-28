@@ -2,6 +2,7 @@
 
 export const QUALITY_KEYS = Object.freeze(['smooth', 'balanced', 'hd', 'original']);
 export const FIT_KEYS = Object.freeze(['contain', 'cover', '100%']);
+export const CURSOR_STYLES = Object.freeze(['default', 'crosshair', 'none']);
 export const MAX_BITRATE_OPTIONS = Object.freeze([0, 4000, 8000, 15000, 25000]);
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -10,6 +11,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   privacyScreen: false,
   fit: 'contain',
   zoom: 100,
+  cursorStyle: 'default',
   hudEnabled: true,
   lastDeviceId: '',
   keyRepeat: false,
@@ -26,6 +28,7 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
   }
   if (typeof src.privacyScreen === 'boolean') out.privacyScreen = src.privacyScreen;
   if (FIT_KEYS.includes(src.fit)) out.fit = src.fit;
+  if (CURSOR_STYLES.includes(src.cursorStyle)) out.cursorStyle = src.cursorStyle;
   if (src.zoom !== undefined) {
     const z = Number(src.zoom);
     if (Number.isFinite(z)) out.zoom = Math.max(50, Math.min(200, Math.round(z)));

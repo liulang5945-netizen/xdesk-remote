@@ -332,6 +332,15 @@
         </div>
       </div>
       <div class="set-block">
+        <div class="set-label" style="margin-bottom:8px">鼠标光标样式</div>
+        <div class="seg3" id="cursorSeg">
+          <button data-cur="default" class="active">正常箭头</button>
+          <button data-cur="crosshair">十字准星</button>
+          <button data-cur="none">隐藏本地光标</button>
+        </div>
+        <div class="set-sub">默认使用正常鼠标箭头。若远端画面里已绘有鼠标指针、出现“双光标”，可切到「隐藏本地光标」。</div>
+      </div>
+      <div class="set-block">
         <div class="set-row"><span class="set-label">画面缩放</span><b class="mono" id="zoomLabel" style="font-size:12px">100%</b></div>
         <input type="range" id="zoomRange" min="50" max="200" step="5" value="100">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">

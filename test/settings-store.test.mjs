@@ -6,6 +6,14 @@ import path from 'node:path';
 import { normalizeSettings, DEFAULT_SETTINGS } from '../web/settings-store.mjs';
 import { createPanel } from '../server/panel.mjs';
 
+test('cursorStyle defaults to normal arrow and validates allowed values', () => {
+  assert.equal(DEFAULT_SETTINGS.cursorStyle, 'default');
+  assert.equal(normalizeSettings({}).cursorStyle, 'default');
+  assert.equal(normalizeSettings({ cursorStyle: 'crosshair' }).cursorStyle, 'crosshair');
+  assert.equal(normalizeSettings({ cursorStyle: 'none' }).cursorStyle, 'none');
+  assert.equal(normalizeSettings({ cursorStyle: 'bogus' }).cursorStyle, 'default');
+});
+
 test('normalizeSettings whitelists fields, clamps ranges and ignores bad input', () => {
   assert.deepEqual(normalizeSettings(null), { ...DEFAULT_SETTINGS });
   const s = normalizeSettings({

@@ -331,6 +331,7 @@ function applyUserSettingsToUi() {
   view.fit = userSettings.fit; view.zoom = userSettings.zoom; view.panX = 0; view.panY = 0;
   applyViewTransform();
   applyHudState(userSettings.hudEnabled);
+  applyCursorStyle(userSettings.cursorStyle || 'default', false);
   tracker.setAllowKeyRepeat(!!userSettings.keyRepeat);
   $('swKeyRepeat').classList.toggle('on', !!userSettings.keyRepeat);
   $('swAutoReconnect').classList.toggle('on', userSettings.autoReconnect !== false);
@@ -379,6 +380,28 @@ function setFit(fit) {
   persistSettings({ fit, zoom: 100 });
 }
 document.querySelectorAll('#fitSeg button').forEach((b) => (b.onclick = () => setFit(b.dataset.fit)));
+
+function applyCursorStyle(style, save = true) {
+  if (!['default', 'crosshair', 'none'].includes(style)) style = 'default';
+  document.body.classList.toggle('cur-crosshair', style === 'crosshair');
+  document.body.classList.toggle('cur-none', style === 'none');
+  document.querySelectorAll('#cursorSeg button').forEach((b) => b.classList.toggle('active', b.dataset.cur === style));
+  if (save) persistSettings({ cursorStyle: style });
+}
+document.querySelectorAll('#cursorSeg button').forEach((b) => (b.onclick = () => applyCursorStyle(b.dataset.cur)));
+
+let hintTimer = null;
+function showSessionHintBriefly() {
+  const el = $('sessHint');
+  if (!el) return;
+  el.classList.remove('hint-fade');
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => el.classList.add('hint-fade'), 5000);
+}
+$('video').addEventListener('pointerdown', () => {
+  const el = $('sessHint');
+  if (el) { clearTimeout(hintTimer); el.classList.add('hint-fade'); }
+});
 $('zoomRange').oninput = (e) => { view.zoom = Number(e.target.value); applyViewTransform(); };
 $('zoomRange').onchange = (e) => { persistSettings({ zoom: Number(e.target.value) }); };
 $('btn-zoom-reset').onclick = () => { view = { fit: view.fit, zoom: 100, panX: 0, panY: 0 }; applyViewTransform(); persistSettings({ zoom: 100 }); };
@@ -623,6 +646,7 @@ function enterSessionUI() {
   timerInterval = setInterval(updateTimer, 1000);
   updateTimer();
   pokeChrome();
+  showSessionHintBriefly();
 }
 function setControlQualityBadge() {
   const q = QUALITY[activeQualityKey] || QUALITY.balanced;
@@ -1120,7 +1144,14 @@ setInterval(() => { if (!session && !DEMO) loadDevices(true); }, 20000);
 // ---------------- Boot ----------------
 (async () => {
   const st = await refreshStatus();
-  userSettings = normalizeSettings((st && st.settings) || {}, DEFAULT_SETTINGS);
+  const srvSettings = (st && st.settings) || {};
+  userSettings = normalizeSettings(srvSettings, DEFAULT_SETTINGS);
+  if (!srvSettings.cursorStyle) {
+    try {
+      const lc = JSON.parse(localStorage.getItem('xdesk.settings.v1') || '{}');
+      if (lc && lc.cursorStyle) userSettings.cursorStyle = normalizeSettings({ cursorStyle: lc.cursorStyle }).cursorStyle;
+    } catch { /* ignore invalid cache */ }
+  }
   applyUserSettingsToUi();
   await loadDevices(true);
   if (params.get('auto') === '1' && !DEMO) {
